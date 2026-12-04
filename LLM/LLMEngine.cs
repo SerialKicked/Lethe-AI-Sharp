@@ -1243,12 +1243,22 @@ namespace LetheAISharp.LLM
                         _currentChannel = textStreamReceiver.FeedToken(e.Token);
                     }
                 }
+                // Chat completion safety net: when the backend delivered no reasoning through a separate
+                // field and the stream ends still inside a thinking block (the configured ThinkingEnd never
+                // matched — wrong or missing instruct template, non-thinking model...), the whole reply
+                // would stay trapped in the thinking buffer and surface as an empty response. Flush it to
+                // the visible channel instead, so a mismatched template degrades to "thinking shown as text".
+                if (CompletionAPIType == CompletionType.Chat && !_useSeparateFieldRouting
+                    && textStreamReceiver.FlushStuckThinkingToText())
+                {
+                    Logger?.LogWarning("[Core] The response ended inside a thinking block without the closing tag. The selected instruct template probably doesn't match the model; the thinking content was kept as visible text.");
+                }
                 var (ThinkContent, TalkContent) = textStreamReceiver.GetCurrentBuffers();
                 var response = TalkContent;
                 // We went over the max response length (or reached stop string on some backends) and the backend had to cut the response
                 if (e.FinishReason == "length")
                 {
-                    var removelist = Instruct.GetStoppingStrings(User, Bot);
+                    var removelist = Instruct.GetStoppingStrings(User, Bot, CompletionAPIType);
                     // look at response string for the stop string, if found, and not in first position of the string, remove the stop string and everything beyond.
                     foreach (var tocheck in removelist)
                     {

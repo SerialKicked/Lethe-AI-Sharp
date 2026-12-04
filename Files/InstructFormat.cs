@@ -370,6 +370,44 @@ namespace LetheAISharp.Files
             return res;
         }
 
+        /// <summary>
+        /// Returns the stopping strings appropriate for the given completion type.
+        /// Text completion gets the full list (see <see cref="GetStoppingStrings(BasePersona, BasePersona)"/>),
+        /// chat completion gets <see cref="GetChatStoppingStrings(BasePersona, BasePersona)"/>.
+        /// </summary>
+        public List<string> GetStoppingStrings(BasePersona user, BasePersona bot, CompletionType completionType)
+        {
+            return completionType == CompletionType.Chat
+                ? GetChatStoppingStrings(user, bot)
+                : GetStoppingStrings(user, bot);
+        }
+
+        /// <summary>
+        /// Stopping strings for chat completion backends (llama.cpp, OpenAI-compatible APIs).
+        /// Those backends terminate on the model's own EOS/EOT tokens through the server-side chat
+        /// template, so the instruct-format role delimiters (BotEnd, UserStart...) are NOT sent:
+        /// when the selected template doesn't match the loaded model they are useless at best, and
+        /// truncate legitimate output at worst. What stays relevant regardless of the template:
+        /// the persona name prefixes (group chats / name-in-prompt roleplay), the explicit
+        /// <see cref="StopSequence"/>, the custom <see cref="StopStrings"/> and the paragraph stop.
+        /// </summary>
+        public List<string> GetChatStoppingStrings(BasePersona user, BasePersona bot)
+        {
+            var res = new List<string>() { LLMEngine.NewLine + user.Name + ":", LLMEngine.NewLine + bot.Name + ":" };
+            if (!string.IsNullOrEmpty(StopSequence))
+                res.Add(StopSequence);
+            foreach (var item in StopStrings)
+            {
+                if (!string.IsNullOrWhiteSpace(item))
+                    res.Add(item);
+            }
+            if (LLMEngine.Settings.StopGenerationOnFirstParagraph)
+                res.Add(LLMEngine.NewLine);
+
+            // Remove duplicates from the list
+            return [.. res.Distinct()];
+        }
+
         public bool UpdateSysPromptForThinking(SingleMessage sysPrompt)
         {
             if (!IsThinkFormat || LLMEngine.Settings.DisableThinking || sysPrompt.Role != AuthorRole.System)

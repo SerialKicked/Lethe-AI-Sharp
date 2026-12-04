@@ -126,6 +126,37 @@ namespace LetheAISharp.LLM
             currentState = target;
         }
 
+        /// <summary>
+        /// True while the parser sits inside a thinking block, i.e. the closing tag has not been seen yet.
+        /// </summary>
+        public bool IsInThinkingBlock => currentState == InferenceChannel.Thinking;
+
+        /// <summary>
+        /// Safety net for chat completion with a mismatched instruct template: when the stream ends while
+        /// still inside a thinking block (the configured closing tag never matched the model output),
+        /// everything accumulated in the thinking buffer — plus any partial-tag tail — is moved to the
+        /// talking buffer so the reply stays visible instead of surfacing as empty. Tags are left in place;
+        /// <see cref="GetCurrentBuffers"/> and <see cref="GetFormattedText"/> strip them from the talking
+        /// buffer as usual. No-op when the parser is not stuck inside a thinking block.
+        /// </summary>
+        /// <returns>True when thinking content was actually moved to the talking buffer.</returns>
+        public bool FlushStuckThinkingToText()
+        {
+            if (currentState != InferenceChannel.Thinking)
+                return false;
+            if (_streamBuffer.Length > 0)
+            {
+                thinkingBuffer.Append(_streamBuffer);
+                _streamBuffer.Clear();
+            }
+            if (thinkingBuffer.Length == 0)
+                return false;
+            talkingBuffer.Append(thinkingBuffer);
+            thinkingBuffer.Clear();
+            currentState = InferenceChannel.Text;
+            return true;
+        }
+
         public (string ThinkContent, string TalkContent) GetCurrentBuffers()
         {
             if (string.IsNullOrEmpty(StartThinkingToken))
