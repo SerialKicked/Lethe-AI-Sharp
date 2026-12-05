@@ -87,31 +87,52 @@ namespace LetheAISharp.Agent
         }
 
         /// <summary>
+        /// Waits for the given delay on the current cancellation token. A cancellation (CancelWork)
+        /// is an interrupt, not a shutdown: the delay throws OperationCanceledException before the
+        /// old recovery code could run, which used to kill the whole loop task. Instead, swallow it
+        /// here, rebuild the token, and keep going. Returns false only when the runtime is closing.
+        /// </summary>
+        private async Task<bool> WaitOrRefresh(int delayMs)
+        {
+            try
+            {
+                await Task.Delay(delayMs, _cts!.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Interrupted by CancelWork (or Close): handled below.
+            }
+            if (!_running)
+                return false;
+            if (_cts == null || _cts.IsCancellationRequested)
+                BuildNewToken();
+            return true;
+        }
+
+        /// <summary>
         /// The main loop that runs the agent tasks based on user inactivity and agent mode status.
         /// </summary>
-        /// <returns></returns>
         private async Task MainLoop()
         {
             _running = true;
             // Initial delay to allow the system to settle. if the persona was just loaded, it means that the user is active, anyway.
-            await Task.Delay(10000, _cts!.Token).ConfigureAwait(false);
+            if (!await WaitOrRefresh(10000).ConfigureAwait(false))
+                return;
 
-            while (_running && !_cts.Token.IsCancellationRequested)
+            while (_running && !_cts!.Token.IsCancellationRequested)
             {
                 // Skip this tick if the model is currently producing tokens for a live chat.
                 if (LLMEngine.LLMBusy)
                 {
-                    await Task.Delay(5000, _cts.Token).ConfigureAwait(false);
-                    if (_cts.Token.IsCancellationRequested && _running)
-                        BuildNewToken();
+                    if (!await WaitOrRefresh(5000).ConfigureAwait(false))
+                        return;
                     continue;
                 }
                 // don't do anything if not in agent mode, or if user was active recently
                 if (!Owner.AgentMode || (DateTime.Now - _lastuseractivity) < LLMEngine.Settings.BackgroundAgentMinInactivityTime || LLMEngine.Status == SystemStatus.NotInit)
                 {
-                    await Task.Delay(5000, _cts.Token).ConfigureAwait(false);
-                    if (_cts.Token.IsCancellationRequested && _running)
-                        BuildNewToken();
+                    if (!await WaitOrRefresh(5000).ConfigureAwait(false))
+                        return;
                     continue;
                 }
                 // Run through all plugins
@@ -222,7 +243,7 @@ namespace LetheAISharp.Agent
             var dir = Path.GetDirectoryName(selpath);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                 Directory.CreateDirectory(dir);
-            File.WriteAllText(selpath + Owner.UniqueName + ".agent", content);
+            FileTools.WriteAllTextAtomic(selpath + Owner.UniqueName + ".agent", content);
         }
 
         private void LoadSettings()

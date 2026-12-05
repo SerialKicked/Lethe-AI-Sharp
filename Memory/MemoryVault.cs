@@ -134,9 +134,11 @@ namespace LetheAISharp.Memory
                     continue;
                 res.Add(new VaultResult(item.Value, dist));
             }
+            // Sort BEFORE truncating: cutting the list in enumeration order first would silently
+            // drop closer memories that happen to sit past index maxCount in the dictionary.
+            res.Sort((a, b) => a.Distance.CompareTo(b.Distance));
             if (res.Count > maxCount)
                 res = res.GetRange(0, maxCount);
-            res.Sort((a, b) => a.Distance.CompareTo(b.Distance));
             return res;
         }
     }

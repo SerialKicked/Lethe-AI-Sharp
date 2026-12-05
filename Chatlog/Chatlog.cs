@@ -996,7 +996,7 @@ namespace LetheAISharp.Files
             var dir = Path.GetDirectoryName(pPath);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                 Directory.CreateDirectory(dir);
-            File.WriteAllText(pPath, content);
+            FileTools.WriteAllTextAtomic(pPath, content);
         }
 
         public virtual void DeleteAll(bool AreYouSure)

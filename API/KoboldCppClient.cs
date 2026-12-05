@@ -25,12 +25,17 @@ namespace LetheAISharp.API
 
         protected virtual void OnStreamingMessageReceived(TextStreamingEvenArg e) => StreamingMessageReceived?.Invoke(this, e);
 
-        public KoboldCppClient(HttpClient httpClient, int maxRetryAttempts = 3, int retryDelayMs = 500)
+        // Dedicated connection for generation calls (streaming or not). It must not have a
+        // wall-clock timeout: HttpClient.Timeout covers the whole response stream and would
+        // kill legitimate long generations. Set by the engine; falls back to the shared client.
+        private readonly HttpClient _inferenceClient;
+
+        public KoboldCppClient(HttpClient httpClient, HttpClient? inferenceClient = null, int maxRetryAttempts = 3, int retryDelayMs = 500)
         {
             BaseUrl = "/";
             _httpClient = httpClient;
             _httpClient.DefaultRequestHeaders.ConnectionClose = false;
-            _httpClient.Timeout = TimeSpan.FromMinutes(2);
+            _inferenceClient = inferenceClient ?? httpClient;
 
             MaxRetryAttempts = maxRetryAttempts;
             RetryDelayMs = retryDelayMs;
@@ -76,7 +81,7 @@ namespace LetheAISharp.API
         /// <exception cref="ApiException">A server side error occurred.</exception>
         public virtual async Task<GenerationOutput> GenerateAsync(GenerationInput body, CancellationToken cancellationToken = default)
         {
-            return await SendRequestAsync<GenerationOutput>(_httpClient, HttpMethod.Post, "api/v1/generate", body, cancellationToken: cancellationToken).ConfigureAwait(false);
+            return await SendRequestAsync<GenerationOutput>(_inferenceClient, HttpMethod.Post, "api/v1/generate", body, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -97,7 +102,7 @@ namespace LetheAISharp.API
             content_.Headers.ContentType = MediaTypeHeaderValue.Parse("application/json");
             request.Content = content_;
             request.Method = new HttpMethod("POST");
-            using (var response = await _httpClient!.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false))
+            using (var response = await _inferenceClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false))
             {
                 response.EnsureSuccessStatusCode();
 

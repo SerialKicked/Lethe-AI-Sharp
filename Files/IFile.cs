@@ -15,7 +15,7 @@ namespace LetheAISharp.Files
             var dir = Path.GetDirectoryName(pPath);
             if (!string.IsNullOrEmpty(dir))
                 Directory.CreateDirectory(dir);
-            File.WriteAllText(pPath, ExportToString());
+            FileTools.WriteAllTextAtomic(pPath, ExportToString());
         }
 
     }

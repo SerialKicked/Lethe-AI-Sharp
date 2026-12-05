@@ -19,6 +19,7 @@ namespace LetheAISharp.API
 
         private readonly LlamaCpp_APIClient _client;
         private readonly HttpClient _httpClient;
+        private readonly HttpClient _inferenceClient;
         private readonly WebSearchAPI webSearchClient;
         private CancellationTokenSource? cts;
         private readonly Lock _ctsLock = new();
@@ -36,11 +37,13 @@ namespace LetheAISharp.API
         public bool SupportParallelToolCall { get; private set; } = false;
         public bool AllowPrefill { get; private set; } = LLMEngine.Settings.BackendChatAllowPrefill ?? false;
 
-        public LlamaCppAdapter(HttpClient httpClient)
+        public LlamaCppAdapter(HttpClient httpClient, HttpClient? inferenceClient = null)
         {
             _httpClient = httpClient;
             _httpClient.BaseAddress = new Uri(LLMEngine.Settings.BackendUrl);
-            _client = new LlamaCpp_APIClient(_httpClient);
+            _inferenceClient = inferenceClient ?? httpClient;
+            _inferenceClient.BaseAddress = _httpClient.BaseAddress;
+            _client = new LlamaCpp_APIClient(_httpClient, _inferenceClient);
             webSearchClient = new WebSearchAPI();
 
             //Hook into the OpenAI streaming event and adapt it to our interface's event
@@ -58,6 +61,7 @@ namespace LetheAISharp.API
             {
                 LLMEngine.Settings.BackendUrl = value;
                 _httpClient.BaseAddress = new Uri(LLMEngine.Settings.BackendUrl);
+                _inferenceClient.BaseAddress = _httpClient.BaseAddress;
             }
         }
 

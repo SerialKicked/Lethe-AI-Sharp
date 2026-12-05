@@ -447,7 +447,7 @@ namespace LetheAISharp.LLM
 
             var content = JsonConvert.SerializeObject(Brain, new JsonSerializerSettings { Formatting = Formatting.Indented, NullValueHandling = NullValueHandling.Ignore });
             // create directory if it doesn't exist
-            File.WriteAllText(brainPath, content);
+            FileTools.WriteAllTextAtomic(brainPath, content);
         }
 
         /// <summary>

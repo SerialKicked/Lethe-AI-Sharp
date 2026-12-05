@@ -24,13 +24,15 @@ namespace LetheAISharp.API
 
     public class LlamaCpp_APIClient : OpenAI_APIClient
     {
-        public LlamaCpp_APIClient(HttpClient httpclient) : base(httpclient)
+        public LlamaCpp_APIClient(HttpClient httpclient, HttpClient? inferenceClient = null) : base(httpclient, inferenceClient)
         {
             _httpClient = httpclient;
             _httpClient.DefaultRequestHeaders.ConnectionClose = false;
-            _httpClient.Timeout = TimeSpan.FromMinutes(2);
             var settings = new OpenAISettings(LLMEngine.Settings.BackendUrl);
             API = new OpenAIClient(new OpenAIAuthentication("123"), settings, _httpClient);
+            InferenceAPI = ReferenceEquals(_inferenceClient, _httpClient)
+                ? API
+                : new OpenAIClient(new OpenAIAuthentication("123"), settings, _inferenceClient);
         }
 
         public override async Task<string> GetBackendInfo()
@@ -45,7 +47,7 @@ namespace LetheAISharp.API
         {
             try
             {
-                var res = await SendRequestAsync<LlamaCppCompletionResponse>(_httpClient!, HttpMethod.Post, "/completion", body, cancellationToken: cancellationToken).ConfigureAwait(false);
+                var res = await SendRequestAsync<LlamaCppCompletionResponse>(_inferenceClient, HttpMethod.Post, "/completion", body, cancellationToken: cancellationToken).ConfigureAwait(false);
                 return res;
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
@@ -75,7 +77,7 @@ namespace LetheAISharp.API
 
             try
             {
-                using var response = await _httpClient!.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+                using var response = await _inferenceClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
                 response.EnsureSuccessStatusCode();
 
                 using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);

@@ -18,17 +18,20 @@ namespace LetheAISharp.API
     {
         private readonly KoboldCppClient _client;
         private readonly HttpClient _httpClient;
+        private readonly HttpClient _inferenceClient;
         private readonly WebSearchAPI webSearchClient;
         private readonly JSchemaGenerator schemaGenerator = new();
         private bool koboldDDGAvailable = false;
 
         public event EventHandler<LLMTokenStreamingEventArgs>? TokenReceived;
 
-        public KoboldCppAdapter(HttpClient httpClient)
+        public KoboldCppAdapter(HttpClient httpClient, HttpClient? inferenceClient = null)
         {
             _httpClient = httpClient;
             _httpClient.BaseAddress = new Uri(LLMEngine.Settings.BackendUrl);
-            _client = new KoboldCppClient(httpClient);
+            _inferenceClient = inferenceClient ?? httpClient;
+            _inferenceClient.BaseAddress = _httpClient.BaseAddress;
+            _client = new KoboldCppClient(httpClient, _inferenceClient);
             webSearchClient = new WebSearchAPI();
 
             // Hook into the KoboldCpp streaming event and adapt it to our interface's event
@@ -44,10 +47,11 @@ namespace LetheAISharp.API
         public string BaseUrl
         {
             get => LLMEngine.Settings.BackendUrl;
-            set 
+            set
             {
                 LLMEngine.Settings.BackendUrl = value;
                 _httpClient.BaseAddress = new Uri(LLMEngine.Settings.BackendUrl);
+                _inferenceClient.BaseAddress = _httpClient.BaseAddress;
             }
         }
 

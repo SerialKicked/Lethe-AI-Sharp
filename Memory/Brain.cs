@@ -14,7 +14,7 @@ namespace LetheAISharp.Memory
 {
     public class UserReturnInsert(string info)
     {
-        public Guid ID { get; set; } = new Guid();
+        public Guid ID { get; set; } = Guid.NewGuid();
         public DateTime Added { get; set; } = DateTime.Now;
         public string Info { get; set; } = info;
         public string? UID { get; set; } = null;

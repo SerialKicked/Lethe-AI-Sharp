@@ -39,6 +39,14 @@ namespace LetheAISharp.API
     {
         protected OpenAIClient API { get; set; }
 
+        /// <summary>
+        /// Client bound to the dedicated inference connection (no wall-clock timeout), used for
+        /// chat completions only: HttpClient.Timeout covers the whole response stream and would
+        /// kill legitimate long generations. Control endpoints keep using <see cref="API"/>.
+        /// </summary>
+        protected OpenAIClient InferenceAPI { get; set; }
+        protected HttpClient _inferenceClient;
+
         public int NetworkTimeoutSeconds
         {
             get => (int)_httpClient!.Timeout.TotalSeconds;
@@ -55,13 +63,16 @@ namespace LetheAISharp.API
         public event EventHandler<ToolActivityEventArgs>? ToolActivity;
         protected void RaiseToolActivity(ToolActivityEventArgs e) => ToolActivity?.Invoke(this, e);
 
-        public OpenAI_APIClient(HttpClient httpclient)
+        public OpenAI_APIClient(HttpClient httpclient, HttpClient? inferenceClient = null)
         {
             _httpClient = httpclient;
             _httpClient.DefaultRequestHeaders.ConnectionClose = false;
-            _httpClient.Timeout = TimeSpan.FromMinutes(2);
+            _inferenceClient = inferenceClient ?? httpclient;
             var settings = new OpenAISettings(LLMEngine.Settings.BackendUrl);
             API = new OpenAIClient(new OpenAIAuthentication(LLMEngine.Settings.OpenAIKey), settings, _httpClient);
+            InferenceAPI = ReferenceEquals(_inferenceClient, _httpClient)
+                ? API
+                : new OpenAIClient(new OpenAIAuthentication(LLMEngine.Settings.OpenAIKey), settings, _inferenceClient);
         }
 
         public virtual async Task<List<Model>> GetModelList()
@@ -161,7 +172,7 @@ namespace LetheAISharp.API
                     var truncatedRound = false;
                     // The client-side answer cap only applies to mid-chain rounds that still offer tools.
                     var clientCap = replyLimit > 0 && toolRound >= 1 && currentRequest.Tools != null;
-                    await foreach (var partialResponse in API.ChatEndpoint.StreamCompletionEnumerableAsync(currentRequest, cancellationToken: cancellationToken))
+                    await foreach (var partialResponse in InferenceAPI.ChatEndpoint.StreamCompletionEnumerableAsync(currentRequest, cancellationToken: cancellationToken))
                     {
                         // Chunks without a first choice (usage reports, content filter notices) carry nothing for us.
                         if (partialResponse.FirstChoice == null)
@@ -517,7 +528,7 @@ namespace LetheAISharp.API
         {
             try
             {
-                var response = await API.ChatEndpoint.GetCompletionAsync(request, cancellationToken).ConfigureAwait(false);
+                var response = await InferenceAPI.ChatEndpoint.GetCompletionAsync(request, cancellationToken).ConfigureAwait(false);
                 return response?.FirstChoice;
             }
             catch (TaskCanceledException)

@@ -655,13 +655,22 @@ namespace LetheAISharp.LLM
             {
                 Timeout = new TimeSpan(0, 5, 0)
             };
+            // Inference (text generation) gets its own connection with no wall-clock timeout:
+            // HttpClient.Timeout covers the whole response stream, so any fixed limit kills
+            // legitimate long generations on slow backends. Stopping a generation is the user's
+            // call (CancelGeneration), not a timer's. The timeout above stays on control calls
+            // (server info, token counting, abort...), where a hang means a dead server.
+            var inferenceClient = new HttpClient
+            {
+                Timeout = System.Threading.Timeout.InfiniteTimeSpan
+            };
 
             Client = Settings.BackendAPI switch
             {
-                BackendAPI.KoboldAPI => new KoboldCppAdapter(httpClient),
-                BackendAPI.OpenAI => new OpenAIAdapter(httpClient),
+                BackendAPI.KoboldAPI => new KoboldCppAdapter(httpClient, inferenceClient),
+                BackendAPI.OpenAI => new OpenAIAdapter(httpClient, inferenceClient),
                 BackendAPI.LlamaSharp => new LlamaSharpAdapter(Settings.BackendUrl),
-                BackendAPI.LlamaCpp => new LlamaCppAdapter(httpClient),
+                BackendAPI.LlamaCpp => new LlamaCppAdapter(httpClient, inferenceClient),
                 _ => throw new NotSupportedException($"Backend {Settings.BackendAPI} is not supported")
             };
             // Subscribe to the TokenReceived event
