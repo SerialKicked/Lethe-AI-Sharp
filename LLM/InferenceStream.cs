@@ -78,6 +78,9 @@ namespace LetheAISharp.LLM
         /// <summary> Error description if <see cref="Success"/> is false. </summary>
         public string? Error { get; init; }
 
+        /// <summary> How long the tool execution took. </summary>
+        public System.TimeSpan Duration { get; init; }
+
         /// <summary>
         /// Image paths or http(s) URLs the tool attached to its result, if any.
         /// Empty when the tool returned text only.

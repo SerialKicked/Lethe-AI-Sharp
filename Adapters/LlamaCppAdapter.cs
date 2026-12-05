@@ -15,6 +15,7 @@ namespace LetheAISharp.API
     public class LlamaCppAdapter : ILLMServiceClient, IDisposable
     {
         public event EventHandler<LLMTokenStreamingEventArgs>? TokenReceived;
+        public event EventHandler<ToolActivityEventArgs>? ToolActivity;
 
         private readonly LlamaCpp_APIClient _client;
         private readonly HttpClient _httpClient;
@@ -47,6 +48,7 @@ namespace LetheAISharp.API
             {
                 TokenReceived?.Invoke(this, new LLMTokenStreamingEventArgs(e.Token, e.FinishReason, e.ToolCallRecords, e.ReasoningToken));
             };
+            _client.ToolActivity += (sender, e) => ToolActivity?.Invoke(this, e);
 }
 
         public string BaseUrl

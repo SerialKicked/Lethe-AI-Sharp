@@ -48,6 +48,13 @@ namespace LetheAISharp.API
         public event EventHandler<OpenTokenResponse>? StreamingMessageReceived;
         protected void RaiseOnStreamingResponse(OpenTokenResponse e) => StreamingMessageReceived?.Invoke(this, e);
 
+        /// <summary>
+        /// Raised when a tool call is about to execute and again when it has completed, so applications can
+        /// show tool activity live instead of only after the whole turn.
+        /// </summary>
+        public event EventHandler<ToolActivityEventArgs>? ToolActivity;
+        protected void RaiseToolActivity(ToolActivityEventArgs e) => ToolActivity?.Invoke(this, e);
+
         public OpenAI_APIClient(HttpClient httpclient)
         {
             _httpClient = httpclient;
@@ -187,6 +194,14 @@ namespace LetheAISharp.API
                                 string functionResult;
                                 bool success;
                                 var sw = Stopwatch.StartNew();
+                                // Live "tool starting" notification: the card can go up before the
+                                // (potentially slow) confirmation prompt and execution.
+                                RaiseToolActivity(new ToolActivityEventArgs(new ToolCallInfo
+                                {
+                                    CallId = toolcall.Id ?? string.Empty,
+                                    FunctionName = toolcall.Function?.Name ?? string.Empty,
+                                    ArgumentsJson = ArgumentsToText(toolcall.Function?.Arguments)
+                                }));
                                 try
                                 {
                                     if (toolRound >= maxToolRounds)
@@ -238,7 +253,7 @@ namespace LetheAISharp.API
                                     }
                                 }
 
-                                toolCallRecords?.Add(new ToolCallRecord
+                                var record = new ToolCallRecord
                                 {
                                     CallId = toolcall.Id ?? string.Empty,
                                     FunctionName = toolcall.Function?.Name ?? string.Empty,
@@ -251,7 +266,16 @@ namespace LetheAISharp.API
                                     Success = success,
                                     Images = toolImages,
                                     Duration = sw.Elapsed
-                                });
+                                };
+                                toolCallRecords?.Add(record);
+                                RaiseToolActivity(new ToolActivityEventArgs(
+                                    new ToolCallInfo
+                                    {
+                                        CallId = record.CallId,
+                                        FunctionName = record.FunctionName,
+                                        ArgumentsJson = record.ArgumentsJson
+                                    },
+                                    record));
 
                                 if (toolImages != null && LLMEngine.SupportsVision)
                                 {

@@ -49,12 +49,36 @@ namespace LetheAISharp.API
     }
 
     /// <summary>
+    /// Live notification about a tool call a tool-capable client is executing mid-turn. Raised once when the
+    /// call is about to run (<see cref="Record"/> null) and once when it has finished (<see cref="Record"/>
+    /// populated). Lets an application render tool activity as it happens instead of discovering the calls
+    /// from the completion's <see cref="LLMTokenStreamingEventArgs.ToolCallRecords"/> after the fact.
+    /// </summary>
+    public class ToolActivityEventArgs(ToolCallInfo call, ToolCallRecord? record = null) : EventArgs
+    {
+        /// <summary> The call this notification is about. </summary>
+        public ToolCallInfo Call { get; } = call;
+
+        /// <summary> The finished call record (result included); null while the call is still executing. </summary>
+        public ToolCallRecord? Record { get; } = record;
+
+        /// <summary> True when the tool has finished executing, false when it is about to start. </summary>
+        public bool IsCompletion => Record is not null;
+    }
+
+    /// <summary>
     /// Abstract interface for LLM services that unifies different backend APIs
     /// </summary>
     public interface ILLMServiceClient
     {
         // Event for streaming tokens
         event EventHandler<LLMTokenStreamingEventArgs> TokenReceived;
+
+        /// <summary>
+        /// Raised by tool-capable clients when a tool call starts and when it completes. Clients without tool
+        /// support get the default no-op implementation and never raise it.
+        /// </summary>
+        event EventHandler<ToolActivityEventArgs>? ToolActivity { add { } remove { } }
 
         // Connection properties
         string BaseUrl { get; set; }

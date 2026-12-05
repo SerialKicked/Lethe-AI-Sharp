@@ -138,6 +138,47 @@ namespace LetheAISharp.LLM
         }
         private static void RaiseOnQuickInferenceEnded(string fullprompt) => OnQuickInferenceEnded?.Invoke(Bot, fullprompt);
         private static void RaiseInferenceSegment(InferenceSegment segment) => OnInferenceSegment?.Invoke(Bot, segment);
+
+        // CallIds of tool calls already reported live through Client_ToolActivity for the current generation.
+        // The completion-time ToolCallRecords pass skips those, so clients with live events don't double-report
+        // while clients without them keep the historical after-the-fact behavior.
+        private static readonly HashSet<string> _liveToolCallIds = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Forwards the client's live tool activity as inference segments: a <see cref="InferenceChannel.ToolCall"/>
+        /// segment when a call starts executing, a <see cref="InferenceChannel.ToolResult"/> segment when it finishes.
+        /// </summary>
+        private static void Client_ToolActivity(object? sender, ToolActivityEventArgs e)
+        {
+            if (IsOperationCancelled)
+                return;
+            if (e.Record is null)
+            {
+                _liveToolCallIds.Add(e.Call.CallId);
+                RaiseInferenceSegment(new InferenceSegment
+                {
+                    Channel = InferenceChannel.ToolCall,
+                    ToolCall = e.Call,
+                    IsComplete = false
+                });
+                return;
+            }
+            RaiseInferenceSegment(new InferenceSegment
+            {
+                Channel = InferenceChannel.ToolResult,
+                ToolResult = new ToolResultInfo
+                {
+                    CallId = e.Record.CallId,
+                    FunctionName = e.Record.FunctionName,
+                    Success = e.Record.Success,
+                    ResultJson = e.Record.ResultJson,
+                    Error = e.Record.Error,
+                    Images = e.Record.Images,
+                    Duration = e.Record.Duration
+                },
+                IsComplete = true
+            });
+        }
         private static void RaiseInferenceCompleted(InferenceResult result) => OnInferenceCompleted?.Invoke(Bot, result);
         internal static void RaiseOnHistoryLogged(SingleMessage message) => OnHistoryLogged?.Invoke(Bot, message);
 
@@ -626,6 +667,7 @@ namespace LetheAISharp.LLM
             // Subscribe to the TokenReceived event
             Client.BaseUrl = Settings.BackendUrl;
             Client.TokenReceived += Client_StreamingMessageReceived;
+            Client.ToolActivity += Client_ToolActivity;
             if (Settings.DefaultCompletionType.HasValue)
                 Client.SelectCompletionType(Settings.DefaultCompletionType.Value);
 
@@ -720,6 +762,7 @@ namespace LetheAISharp.LLM
             try
             {
                 Client.TokenReceived -= Client_StreamingMessageReceived;
+                Client.ToolActivity -= Client_ToolActivity;
             }
             catch (Exception ex)
             {
@@ -1278,11 +1321,15 @@ namespace LetheAISharp.LLM
                             response = editedresponse;
                     }
 
-                // Emit tool call and tool result segments for each recorded tool invocation (BEFORE final response)
+                // Emit tool call and tool result segments for each recorded tool invocation (BEFORE final response).
+                // Calls the client already reported live (ToolActivity event) are skipped: their segments went out
+                // while the tool was executing.
                 if (e.ToolCallRecords != null)
                 {
                     foreach (var record in e.ToolCallRecords)
                     {
+                        if (!_liveToolCallIds.Add(record.CallId))
+                            continue;
                         RaiseInferenceSegment(new InferenceSegment
                         {
                             Channel = InferenceChannel.ToolCall,
@@ -1304,7 +1351,8 @@ namespace LetheAISharp.LLM
                                 Success = record.Success,
                                 ResultJson = record.ResultJson,
                                 Error = record.Error,
-                                Images = record.Images
+                                Images = record.Images,
+                                Duration = record.Duration
                             },
                             IsComplete = true
                         });
@@ -1466,6 +1514,7 @@ namespace LetheAISharp.LLM
             StreamingTextProgress.Clear();
             textStreamReceiver.Reset();
             _useSeparateFieldRouting = false;
+            _liveToolCallIds.Clear();
         }
 
         /// <summary>

@@ -21,6 +21,7 @@ See `copilot-instructions.md` (repo root) for structure and style guidelines tha
 - **Single project** — no multi-package boundaries. All source lives under root directories: `LLM/`, `Adapters/`, `Agent/`, `Memory/`, `Personas/`, `Chatlog/`, `PromptBuilders/`, `SearchAPI/`, `Tools/`, `Files/`, `API/`.
 - **Main entrypoint**: `LLM.LLMEngine` (static class). Everything flows through it: `Setup()` → `Connect()` → `SendMessageToBot()` / `SimpleQuery()`.
 - **Backend adapters** in `Adapters/`: `KoboldCppAdapter`, `OpenAIAdapter`, `LlamaCppAdapter`, `LlamaSharpAdapter`. Picked via `BackendAPI` enum.
+- **Live tool activity**: tool-capable clients raise `ILLMServiceClient.ToolActivity` when a tool call starts and completes (default interface no-op for the rest). `LLMEngine` forwards these as `InferenceChannel.ToolCall`/`ToolResult` segments in real time, deduped by CallId against the completion-time `ToolCallRecords` pass.
 - **Persona persistence**: `.agent`, `.brain`, `.log` files in `LLMSettings.DataPath` ("data/chars/" by default), keyed by `BasePersona.UniqueName`.
 - **Plugin DLLs**: Loaded at runtime via `LLMEngine.RegisterPlugin(path)` or `RegisterPluginsFromDirectory(dir)`. Scans for `IAgentTask`, `IAgentAction<,>`, `IToolList`, `IMoodlet`, and `IPluginEntry`.
 
