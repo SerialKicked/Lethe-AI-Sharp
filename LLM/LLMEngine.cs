@@ -30,14 +30,107 @@ namespace LetheAISharp.LLM
         public static LLMSettings Settings { get; set; } = new();
 
         /// <summary>
+        /// Current status of the system. NoInit = not initialized, Ready = ready to use, Busy = working or generating a response.
+        /// </summary>
+        public static SystemStatus Status
+        {
+            get => status;
+            private set
+            {
+                // Only notify on a real transition: nested operations (a plugin query inside a chat turn, for
+                // example) re-assert the current status, which must not wake the UI up again.
+                if (status == value)
+                    return;
+                status = value;
+                RaiseOnStatusChange(value);
+            }
+        }
+
+        /// <summary>
+        /// True while a wire call to the backend is in flight (i.e. <see cref="ILLMServiceClient.GenerateText(object, CancellationToken)"/> or
+        /// <see cref="ILLMServiceClient.GenerateTextStreaming(object, CancellationToken)"/> is on the stack, including the in-adapter tool-call 
+        /// loop for chat-completion backends). Distinct from <see cref="Status"/>: Status reflects library-user interactivity it is Busy for the whole 
+        /// of a chat turn, including the preparation steps before the wire call), LLMBusy reflects model-slot occupancy. Agents should consult this in 
+        /// their main loop and skip their tick when true.
+        /// In-engine sub-calls (plugins calling <see cref="SimpleQuery(object, CancellationToken)"/> from a plugin pre-pass) are allowed: 
+        /// they happen before the turn's own wire call, which waits for the slot.
+        /// </summary>
+        public static bool LLMBusy { get; private set; } = false;
+
+        /// <summary> The currently loaded bot persona. You can change it here. </summary>
+        /// <seealso cref="BasePersona"/>"
+        public static BasePersona Bot { get => bot; set => ChangeBot(value); }
+
+        /// <summary> The currently loaded user persona. You can change it here. </summary>
+        /// <seealso cref="BasePersona"/>"
+        public static BasePersona User { get => user; set => user = value; }
+
+        /// <summary>
+        /// Gets or sets the logger used for recording log messages throughout the application.
+        /// </summary>
+        /// <remarks>Assigning a custom logger allows integration with different logging frameworks or custom log handling. Given that LetheAI will only run exception on catastrophic errors, this is also the main way to monitor backend activity</remarks>
+        public static ILogger? Logger
+        {
+            get => logger;
+            set => logger = value;
+        }
+
+        /// <summary> 
+        /// Instruction format: crucial for text completion backends, and still important for accurate token estimation on chat completetion backends.
+        /// It's on the application to customize this format to match the loaded model.
+        /// </summary>
+        /// <seealso cref="InstructFormat"/>"
+        public static InstructFormat Instruct
+        {
+            get => instruct;
+            set
+            {
+                instruct = value;
+                InvalidatePromptCache();
+            }
+        }
+
+        /// <summary> 
+        /// Inference settings (Not all backends support all the settings). 
+        /// Defaults are conservative to ensure a good out-of-the-box experience, but they can be tweaked to get better results with specific models.
+        /// </summary>
+        /// <seealso cref="SamplerSettings"/>
+        public static SamplerSettings Sampler { get; set; } = new();
+
+        /// <summary> 
+        /// System prompt to be used when communicating with the LLM in full-chat mode. 
+        /// It's on the application to customize this prompt to fit its needs.
+        /// </summary>
+        /// <seealso cref="Files.SystemPrompt"/>"
+        public static SystemPrompt SystemPrompt { get; set; } = new();
+
+        /// <summary> 
+        /// Delegate to be called before executing a tool call, with the tool name and arguments. If it returns false, the tool call will be cancelled. 
+        /// If left null, all tool calls will be executed without confirmation.
+        /// </summary>
+        /// <remarks>The application can use this to implement a confirmation step before executing potentially dangerous tool calls, 
+        /// or to filter tool calls based on their arguments.</remarks>
+        public static Func<string, string, Task<bool>>? ToolCallConfirmation { get; set; }
+
+        /// <summary>
+        /// Used to register / unregister tools (for function calling persona) in a unified way across the system. 
+        /// </summary>
+        public static ToolManager ToolManager { get; } = new();
+
+        /// <summary>
+        /// Library of skills (reusable markdown instructions for particular tasks). Call <see cref="Skills.SkillManager.Load"/> once the settings are loaded.
+        /// </summary>
+        public static SkillManager SkillManager { get; } = new();
+
+        /// <summary> 
+        /// Shortcut to the chat history of the currently loaded bot. 
+        /// </summary>
+        public static Chatlog History => Bot.History;
+
+        /// <summary>
         /// Client to communicate with the LLM backend (KoboldAPI, OpenAI API). 
         /// </summary>
         public static ILLMServiceClient? Client { get; private set; }
-
-        /// <summary>
-        /// Unified prompt builder to create prompts for the currently loaded backend. Used internally for the full chat system.
-        /// </summary>
-        internal static IPromptBuilder? PromptBuilder { get; private set; }
 
         /// <summary> Total token context window the model can handle </summary>
         public static int MaxContextLength { 
@@ -82,7 +175,15 @@ namespace LetheAISharp.LLM
         /// </summary>
         public static BanList BannedSearchWords { get; set; } = new();
 
-        internal static Dictionary<string, BasePersona> LoadedPersonas = [];
+        /// <summary> 
+        /// List of loaded context plugins. IContextPlugins must be registered in this list before connecting to a persona
+        /// </summary>
+        public static List<IContextPlugin> ContextPlugins { get; set; } = [];
+
+        /// <summary> 
+        /// Language models use this character to mark a new line (Linux)which is different than the one used on Windows.
+        /// </summary>
+        public static readonly string NewLine = "\n";
 
         /// <summary> Called when the non streaming inference has completed, returns the raw and complete response from the model </summary>
         public static event EventHandler<string>? OnQuickInferenceEnded;
@@ -138,217 +239,18 @@ namespace LetheAISharp.LLM
         }
         private static void RaiseOnQuickInferenceEnded(string fullprompt) => OnQuickInferenceEnded?.Invoke(Bot, fullprompt);
         private static void RaiseInferenceSegment(InferenceSegment segment) => OnInferenceSegment?.Invoke(Bot, segment);
-
-        // CallIds of tool calls already reported live through Client_ToolActivity for the current generation.
-        // The completion-time ToolCallRecords pass skips those, so clients with live events don't double-report
-        // while clients without them keep the historical after-the-fact behavior.
-        private static readonly HashSet<string> _liveToolCallIds = new(StringComparer.Ordinal);
-
-        /// <summary>
-        /// Forwards the client's live tool activity as inference segments: a <see cref="InferenceChannel.ToolCall"/>
-        /// segment when a call starts executing, a <see cref="InferenceChannel.ToolResult"/> segment when it finishes.
-        /// </summary>
-        private static void Client_ToolActivity(object? sender, ToolActivityEventArgs e)
-        {
-            if (IsOperationCancelled)
-                return;
-            if (e.Record is null)
-            {
-                _liveToolCallIds.Add(e.Call.CallId);
-                RaiseInferenceSegment(new InferenceSegment
-                {
-                    Channel = InferenceChannel.ToolCall,
-                    ToolCall = e.Call,
-                    IsComplete = false
-                });
-                return;
-            }
-            RaiseInferenceSegment(new InferenceSegment
-            {
-                Channel = InferenceChannel.ToolResult,
-                ToolResult = new ToolResultInfo
-                {
-                    CallId = e.Record.CallId,
-                    FunctionName = e.Record.FunctionName,
-                    Success = e.Record.Success,
-                    ResultJson = e.Record.ResultJson,
-                    Error = e.Record.Error,
-                    Images = e.Record.Images,
-                    Duration = e.Record.Duration
-                },
-                IsComplete = true
-            });
-        }
         private static void RaiseInferenceCompleted(InferenceResult result) => OnInferenceCompleted?.Invoke(Bot, result);
         internal static void RaiseOnHistoryLogged(SingleMessage message) => OnHistoryLogged?.Invoke(Bot, message);
 
-        /// <summary> List of loaded context plugins. IContextPlugins must be registered in this list before connecting to a persona</summary>
-        public static List<IContextPlugin> ContextPlugins { get; set; } = [];
-
         /// <summary>
-        /// Current status of the system. NoInit = not initialized, Ready = ready to use, Busy = working or generating a response.
+        /// CallIds of tool calls already reported live through Client_ToolActivity for the current generation. The completion-time ToolCallRecords 
+        /// pass skips those, so clients with live events don't double-report while clients without them keep the historical after-the-fact behavior.
         /// </summary>
-        public static SystemStatus Status
-        {
-            get => status;
-            private set
-            {
-                // Only notify on a real transition: nested operations (a plugin query inside a chat turn, for
-                // example) re-assert the current status, which must not wake the UI up again.
-                if (status == value)
-                    return;
-                status = value;
-                RaiseOnStatusChange(value);
-            }
-        }
-
-        /// <summary>
-        /// True while a wire call to the backend is in flight
-        /// (i.e. <see cref="ILLMServiceClient.GenerateText(object, CancellationToken)"/> or
-        /// <see cref="ILLMServiceClient.GenerateTextStreaming(object, CancellationToken)"/> is on the stack,
-        /// including the in-adapter tool-call loop for chat-completion backends).
-        /// Distinct from <see cref="Status"/>: Status reflects library-user interactivity
-        /// (it is Busy for the whole of a chat turn, including the preparation steps before the wire call),
-        /// LLMBusy reflects model-slot occupancy.
-        /// Agents should consult this in their main loop and skip their tick when true.
-        /// In-engine sub-calls (plugins calling <see cref="SimpleQuery(object, CancellationToken)"/>
-        /// from a plugin pre-pass) are allowed: they happen before the turn's own wire call, which waits for the slot.
-        /// </summary>
-        public static bool LLMBusy { get; private set; } = false;
-
-        /// <summary> The currently loaded bot persona. You can change it here. </summary>
-        /// <seealso cref="BasePersona"/>"
-        public static BasePersona Bot { get => bot; set => ChangeBot(value); }
-
-        /// <summary> The currently loaded user persona. You can change it here. </summary>
-        /// <seealso cref="BasePersona"/>"
-        public static BasePersona User { get => user; set => user = value; }
-
-        /// <summary>
-        /// Gets or sets the logger used for recording log messages throughout the application.
-        /// </summary>
-        /// <remarks>Assigning a custom logger allows integration with different logging frameworks or custom log handling. Given that LetheAI will only run exception on catastrophic errors, this is also the main way to monitor backend activity</remarks>
-        public static ILogger? Logger
-        {
-            get => logger;
-            set => logger = value;
-        }
-
-        /// <summary> 
-        /// Instruction format: crucial for text completion backends, and still important for accurate token estimation on chat completetion backends.
-        /// It's on the application to customize this format to match the loaded model.
-        /// </summary>
-        /// <seealso cref="InstructFormat"/>"
-        public static InstructFormat Instruct { 
-            get => instruct; 
-            set
-            {
-                instruct = value;
-                InvalidatePromptCache();
-            } 
-        }
-
-        /// <summary> 
-        /// Inference settings (Not all backends support all the settings). 
-        /// Defaults are conservative to ensure a good out-of-the-box experience, but they can be tweaked to get better results with specific models.
-        /// </summary>
-        /// <seealso cref="SamplerSettings"/>
-        public static SamplerSettings Sampler { get; set; } = new();
-
-        /// <summary> 
-        /// System prompt to be used when communicating with the LLM in full-chat mode. 
-        /// It's on the application to customize this prompt to fit its needs.
-        /// </summary>
-        /// <seealso cref="Files.SystemPrompt"/>"
-        public static SystemPrompt SystemPrompt { get; set; } = new();
-
-        /// <summary> 
-        /// Delegate to be called before executing a tool call, with the tool name and arguments. If it returns false, the tool call will be cancelled. 
-        /// If left null, all tool calls will be executed without confirmation.
-        /// </summary>
-        /// <remarks>The application can use this to implement a confirmation step before executing potentially dangerous tool calls, 
-        /// or to filter tool calls based on their arguments.</remarks>
-        public static Func<string, string, Task<bool>>? ToolCallConfirmation { get; set; }
-
-        /// <summary>
-        /// Used to register / unregister tools (for function calling persona) in a unified way across the system. 
-        /// </summary>
-        public static ToolManager ToolManager { get; } = new();
-
-        /// <summary>
-        /// Library of skills (reusable markdown instructions for particular tasks). Call <see cref="Skills.SkillManager.Load"/> once the settings are loaded.
-        /// </summary>
-        public static SkillManager SkillManager { get; } = new();
+        private static readonly HashSet<string> _liveToolCallIds = new(StringComparer.Ordinal);
         private static readonly HashSet<string> _loadedPluginPaths = new(StringComparer.OrdinalIgnoreCase);
-
-        /// <summary> Shortcut to the chat history of the currently loaded bot. </summary>
-        public static Chatlog History => Bot.History;
-
-        /// <summary>
-        /// Loads and registers a plugin assembly once, then delegates type discovery
-        /// to each subsystem (agent, tools, moods) from the already-loaded assembly.
-        /// Any <see cref="IPluginEntry"/> implementations are invoked once before subsystem scans.
-        /// </summary>
-        /// <param name="dllPath">Absolute or relative path to the plugin DLL.</param>
-        /// <exception cref="FileNotFoundException">Thrown when the DLL file does not exist.</exception>
-        public static void RegisterPlugin(string dllPath)
-        {
-            if (!File.Exists(dllPath))
-                throw new FileNotFoundException($"Plugin DLL not found: {dllPath}", dllPath);
-
-            var fullPath = Path.GetFullPath(dllPath);
-            if (!_loadedPluginPaths.Add(fullPath))
-                return;
-
-            var assembly = Assembly.LoadFrom(fullPath);
-            var dllName = Path.GetFileName(fullPath);
-
-            foreach (var type in assembly.GetTypes()
-                         .Where(t => typeof(IPluginEntry).IsAssignableFrom(t) && !t.IsAbstract && !t.IsInterface))
-            {
-                try
-                {
-                    var entry = (IPluginEntry)Activator.CreateInstance(type)!;
-                    entry.Register();
-                }
-                catch (Exception ex)
-                {
-                    Logger?.LogError(ex, "Failed to invoke IPluginEntry on type {type} from {dll}", type.FullName, dllName);
-                }
-            }
-
-            AgentRuntime.RegisterFromAssembly(assembly);
-            ToolManager.RegisterFromAssembly(assembly);
-            MoodManager.RegisterFromAssembly(assembly);
-        }
-
-        /// <summary>
-        /// Loads all plugin DLLs from a directory, calling <see cref="RegisterPlugin"/> for each match.
-        /// Returns silently if the directory does not exist. Errors for individual DLLs are logged
-        /// and do not prevent other DLLs from loading.
-        /// </summary>
-        /// <param name="directoryPath">Path to the plugins folder.</param>
-        /// <param name="searchPattern">File search pattern; defaults to <c>*.dll</c>.</param>
-        public static void RegisterPluginsFromDirectory(string directoryPath, string searchPattern = "*.dll")
-        {
-            if (!Directory.Exists(directoryPath))
-                return;
-
-            foreach (var dll in Directory.GetFiles(directoryPath, searchPattern))
-            {
-                try
-                {
-                    RegisterPlugin(dll);
-                }
-                catch (Exception ex)
-                {
-                    Logger?.LogError(ex, "Failed to load plugin DLL: {dll}", Path.GetFileName(dll));
-                }
-            }
-        }
-
-        /// <summary> Language models use this character to mark a new line which is different than the one used on Windows.</summary>
-        public static readonly string NewLine = "\n";
+        // HttpClient instances created for the current backend client, tracked so they can be disposed when the client is replaced or disconnected.
+        private static HttpClient? _controlHttpClient;
+        private static HttpClient? _inferenceHttpClient;
 
         private static SystemStatus status = SystemStatus.NotInit;
         internal static StringBuilder StreamingTextProgress = new();
@@ -360,8 +262,7 @@ namespace LetheAISharp.LLM
         /// consistent with the channel the backend actually signaled.
         /// </summary>
         private static bool _useSeparateFieldRouting = false;
-        private static InstructFormat instruct = new() 
-        { 
+        private static InstructFormat instruct = new() { 
             SystemStart = "### Instruction:" + NewLine,
             SystemEnd = "",
             UserStart = "### Input:" + NewLine,
@@ -372,7 +273,6 @@ namespace LetheAISharp.LLM
             StopStrings = [ "### Instruct", "### Input", "### Response" ],
         };
         private static readonly TextStreamReceiver textStreamReceiver = new();
-
         private static bool _isSimpleQuery = false;
         private static ILogger? logger = null;
         private static BasePersona bot = new() { IsUser = false, Name = "Bot", Bio = "You are a helpful AI assistant whose goal is to answer questions and complete tasks.", UniqueName = string.Empty };
@@ -380,268 +280,63 @@ namespace LetheAISharp.LLM
         public static PromptInserts dataInserts = [];
         internal static readonly Random RNG = new();
 
-        #region *** Turn and operation state (internal) ***
-
-        // Everything that decides "is something running?" and "can it be cancelled?" lives here:
-        //
-        //  Status             UI facing. Busy for the whole of a chat turn (preparation steps included) or of a standalone query.
-        //  LLMBusy            The model slot. Claimed atomically around a wire call, and for nothing else.
-        //  _turnActive        A chat turn (send / reroll / impersonate / add bot message) is running. At most one at a time.
-        //  _turnCts           Cancellation scope of that turn. Cancelled by CancelGeneration, checked between the turn's steps,
-        //                     and linked into every wire call the turn (or a nested SimpleQuery) makes.
-        //  _queryCts          Same thing for a standalone SimpleQuery / SimpleQueryStreaming (no turn around it).
-        //  _completionRaised  Exactly-once guard for OnInferenceCompleted within the current streaming operation.
-        //  _turnError         Set when the turn failed before/while talking to the backend, reported through the completion event.
-        private static readonly Lock _stateLock = new();
-        private static CancellationTokenSource? _turnCts;
-        private static CancellationTokenSource? _queryCts;
-        private static bool _turnActive;
-        private static bool _completionRaised;
-        private static string? _turnError;
-
-        /// <summary> True when the operation currently running (turn or standalone query) was asked to cancel. </summary>
-        private static bool IsOperationCancelled => (_turnCts?.IsCancellationRequested ?? false) || (_queryCts?.IsCancellationRequested ?? false);
+        internal static Dictionary<string, BasePersona> LoadedPersonas = [];
 
         /// <summary>
-        /// Atomically claims the model slot. Returns false when someone else holds it.
+        /// Unified prompt builder to create prompts for the currently loaded backend. Used internally for the full chat system.
         /// </summary>
-        private static bool TryClaimWire(bool simpleQuery)
-        {
-            lock (_stateLock)
-            {
-                if (LLMBusy)
-                    return false;
-                LLMBusy = true;
-                _isSimpleQuery = simpleQuery;
-                return true;
-            }
-        }
+        internal static IPromptBuilder? PromptBuilder { get; private set; }
+
+
+        #region *** Initialization and Loading ***
 
         /// <summary>
-        /// Waits for the model slot (held by an agent query, for instance) and claims it. Cancellable.
+        /// Detaches the current backend client (if any): unsubscribes the engine's event handlers so a
+        /// still-streaming old client cannot feed tokens into the next generation, then disposes the
+        /// client and the <see cref="HttpClient"/> instances created for it. Never throws.
         /// </summary>
-        private static async Task ClaimWireAsync(bool simpleQuery, CancellationToken ct)
+        private static void TeardownClient()
         {
-            var warned = false;
-            while (!TryClaimWire(simpleQuery))
-            {
-                if (!warned)
-                {
-                    warned = true;
-                    logger?.LogInformation("[Core] Waiting for the model slot to be released.");
-                }
-                await Task.Delay(50, ct).ConfigureAwait(false);
-            }
-        }
-
-        private static void ReleaseWire()
-        {
-            lock (_stateLock)
-            {
-                LLMBusy = false;
-                _isSimpleQuery = false;
-            }
-        }
-
-        /// <summary>
-        /// Starts a chat turn: refuses when anything is already running, otherwise flips the engine to Busy
-        /// right away (the preparation steps - plugins, memory, prompt building - are part of the turn).
-        /// </summary>
-        private static bool TryBeginTurn(out CancellationToken token)
-        {
-            lock (_stateLock)
-            {
-                if (_turnActive || LLMBusy || status == SystemStatus.Busy || Client == null || PromptBuilder == null)
-                {
-                    token = default;
-                    return false;
-                }
-                _turnActive = true;
-                _turnError = null;
-                _completionRaised = false;
-                _turnCts?.Dispose();
-                _turnCts = new CancellationTokenSource();
-                token = _turnCts.Token;
-            }
-            // Leftovers of the previous response must not leak into this turn (a cancel before the first token would report them).
-            ResetStreamingState();
-            Status = SystemStatus.Busy;
-            return true;
-        }
-
-        private static void EndTurn()
-        {
-            CancellationTokenSource? cts;
-            lock (_stateLock)
-            {
-                _turnActive = false;
-                cts = _turnCts;
-                _turnCts = null;
-            }
-            cts?.Dispose();
-            // Only Busy goes back to Ready: Disconnect() may have moved us to NotInit in the meantime.
-            if (status == SystemStatus.Busy)
-                Status = SystemStatus.Ready;
-        }
-
-        /// <summary>
-        /// Runs one chat turn. Contract: when this returns true, the turn was started and exactly one
-        /// <see cref="OnInferenceCompleted"/> has been raised for it (normal, error or cancelled).
-        /// Returns false, and raises nothing, when the turn could not start (engine busy or not connected).
-        /// </summary>
-        private static async Task<bool> RunTurn(Func<CancellationToken, Task> body)
-        {
-            if (!TryBeginTurn(out var ct))
-            {
-                logger?.LogWarning("[Core] Generation request ignored: the engine is busy or not connected.");
-                return false;
-            }
-            try
-            {
-                await body(ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                logger?.LogInformation("[Core] Generation cancelled.");
-            }
-            catch (Exception ex)
-            {
-                _turnError = $"Error during generation: {ex.Message}";
-                logger?.LogError(ex, "[Core] Error during generation: {Message}", ex.Message);
-            }
-            finally
+            var old = Client;
+            if (old != null)
             {
                 try
                 {
-                    EnsureCompletion(_turnError, ct);
+                    old.TokenReceived -= Client_StreamingMessageReceived;
+                    old.ToolActivity -= Client_ToolActivity;
                 }
                 catch (Exception ex)
                 {
-                    logger?.LogError(ex, "[Core] Error while finalizing the generation: {Message}", ex.Message);
+                    Logger?.LogError(ex, "Failed to unsubscribe from backend client events: {Message}", ex.Message);
                 }
-                EndTurn();
-            }
-            return true;
-        }
-
-        /// <summary>
-        /// Guarantees <see cref="OnInferenceCompleted"/> was raised once for the operation that just ended.
-        /// Backends are inconsistent when interrupted (some send nothing, some a fake error, some a stop), so the
-        /// engine is the one reporting a cancellation, whatever the backend did.
-        /// </summary>
-        private static void EnsureCompletion(string? error, CancellationToken ct)
-        {
-            if (_completionRaised)
-                return;
-
-            var (think, talk) = textStreamReceiver.GetCurrentBuffers();
-            if (ct.IsCancellationRequested)
-            {
-                _completionRaised = true;
-                StreamingTextProgress.Clear();
-                RaiseInferenceCompleted(new InferenceResult
+                try
                 {
-                    Response = talk.Trim(),
-                    ThinkingContent = think.Length > 0 ? think.Trim() : null,
-                    FinishReason = "cancelled",
-                    WasCancelled = true
-                });
-                return;
-            }
-
-            if (error != null || (talk.Length == 0 && think.Length == 0))
-            {
-                _completionRaised = true;
-                StreamingTextProgress.Clear();
-                RaiseInferenceCompleted(new InferenceResult
+                    (old as IDisposable)?.Dispose();
+                }
+                catch (Exception ex)
                 {
-                    Response = error ?? "The backend ended the response without sending anything.",
-                    FinishReason = "error"
-                });
-                return;
+                    Logger?.LogError(ex, "Failed to dispose backend client: {Message}", ex.Message);
+                }
             }
-
-            // The backend stopped talking without a final event (dropped connection, backend that never says "stop").
-            logger?.LogWarning("[Core] The backend ended the stream without a completion event, finalizing with what was received.");
-            Client_StreamingMessageReceived(Bot, new LLMTokenStreamingEventArgs(string.Empty, "stop"));
-        }
-
-        /// <summary>
-        /// Streaming wire call of a chat turn. Waits for the model slot if an agent query is holding it.
-        /// </summary>
-        private static async Task StreamWireAsync(object query, CancellationToken ct)
-        {
-            await ClaimWireAsync(simpleQuery: false, ct).ConfigureAwait(false);
             try
             {
-                ct.ThrowIfCancellationRequested();
-                var client = Client ?? throw new InvalidOperationException("The backend was disconnected.");
-                await client.GenerateTextStreaming(query, ct).ConfigureAwait(false);
+                _controlHttpClient?.Dispose();
             }
-            finally
+            catch (Exception ex)
             {
-                ReleaseWire();
+                Logger?.LogError(ex, "Failed to dispose backend control HttpClient: {Message}", ex.Message);
             }
-        }
-
-        /// <summary>
-        /// Creates the cancellation scope of a standalone query. Inside a chat turn (plugin pre-pass) the query joins the
-        /// turn's scope, so cancelling the turn cancels it too.
-        /// </summary>
-        private static CancellationTokenSource BeginQueryScope(CancellationToken caller)
-        {
-            lock (_stateLock)
-            {
-                if (_turnActive && _turnCts != null)
-                    return LinkSafe(caller, _turnCts.Token);
-                var scope = LinkSafe(caller, default);
-                _queryCts = scope;
-                return scope;
-            }
-        }
-
-        /// <summary>
-        /// Links the caller's token (which may belong to an already disposed source: agents recycle theirs) with an optional
-        /// engine token. A dead caller token is simply ignored.
-        /// </summary>
-        private static CancellationTokenSource LinkSafe(CancellationToken caller, CancellationToken engine)
-        {
             try
             {
-                return CancellationTokenSource.CreateLinkedTokenSource(caller, engine);
+                _inferenceHttpClient?.Dispose();
             }
-            catch (ObjectDisposedException)
+            catch (Exception ex)
             {
-                return CancellationTokenSource.CreateLinkedTokenSource(engine);
+                Logger?.LogError(ex, "Failed to dispose backend inference HttpClient: {Message}", ex.Message);
             }
+            _controlHttpClient = null;
+            _inferenceHttpClient = null;
         }
-
-        private static void EndQueryScope(CancellationTokenSource scope)
-        {
-            lock (_stateLock)
-            {
-                if (ReferenceEquals(_queryCts, scope))
-                    _queryCts = null;
-            }
-            scope.Dispose();
-        }
-
-        /// <summary>
-        /// Used by the "think prefill" feature: feeds the prefill text as if the model had written it.
-        /// </summary>
-        private static void EmitThinkPrefill(bool roleAllowsIt)
-        {
-            if (roleAllowsIt && Instruct.PrefillThinking && !string.IsNullOrEmpty(Instruct.ThinkingStart) && !ToolCallsLoaded && Client?.AllowPrefill == true)
-            {
-                var prefill = Instruct.GetThinkPrefill();
-                if (!string.IsNullOrWhiteSpace(prefill))
-                    Client_StreamingMessageReceived(Bot, new LLMTokenStreamingEventArgs(prefill, null, null));
-            }
-        }
-
-        #endregion
-
-        #region *** Initialization and Loading ***
 
         private static void LoadBackendClient()
         {
@@ -650,7 +345,11 @@ namespace LetheAISharp.LLM
             if (!Settings.ValidateSettings(out var validationError) && !string.IsNullOrEmpty(validationError))
             {
                 logger?.LogError("[Core] Invalid settings: {Error}", validationError);
-            }            // Create the appropriate client based on the selected backend
+            }
+            // Re-Setup() without Disconnect(): detach the previous client first, otherwise its live
+            // event handlers keep feeding late tokens into the new generation and its resources leak.
+            TeardownClient();
+            // Create the appropriate client based on the selected backend
             var httpClient = new HttpClient
             {
                 Timeout = new TimeSpan(0, 5, 0)
@@ -664,6 +363,8 @@ namespace LetheAISharp.LLM
             {
                 Timeout = System.Threading.Timeout.InfiniteTimeSpan
             };
+            _controlHttpClient = httpClient;
+            _inferenceHttpClient = inferenceClient;
 
             Client = Settings.BackendAPI switch
             {
@@ -768,25 +469,88 @@ namespace LetheAISharp.LLM
         {
             if (Client == null)
                 return;
+            TeardownClient();
+            InvalidatePromptCache();
+            Client = null;
+            PromptBuilder = null;
+            Status = SystemStatus.NotInit;
+        }
+
+        /// <summary>
+        /// Loads and registers a plugin assembly once, then delegates type discovery
+        /// to each subsystem (agent, tools, moods) from the already-loaded assembly.
+        /// Any <see cref="IPluginEntry"/> implementations are invoked once before subsystem scans.
+        /// </summary>
+        /// <param name="dllPath">Absolute or relative path to the plugin DLL.</param>
+        /// <exception cref="FileNotFoundException">Thrown when the DLL file does not exist.</exception>
+        public static void RegisterPlugin(string dllPath)
+        {
+            if (!File.Exists(dllPath))
+                throw new FileNotFoundException($"Plugin DLL not found: {dllPath}", dllPath);
+
+            var fullPath = Path.GetFullPath(dllPath);
+            if (!_loadedPluginPaths.Add(fullPath))
+                return;
+
             try
             {
-                Client.TokenReceived -= Client_StreamingMessageReceived;
-                Client.ToolActivity -= Client_ToolActivity;
+                var assembly = Assembly.LoadFrom(fullPath);
+                var dllName = Path.GetFileName(fullPath);
+
+                foreach (var type in assembly.GetTypes()
+                             .Where(t => typeof(IPluginEntry).IsAssignableFrom(t) && !t.IsAbstract && !t.IsInterface))
+                {
+                    try
+                    {
+                        var entry = (IPluginEntry)Activator.CreateInstance(type)!;
+                        entry.Register();
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger?.LogError(ex, "Failed to invoke IPluginEntry on type {type} from {dll}", type.FullName, dllName);
+                    }
+                }
+
+                AgentRuntime.RegisterFromAssembly(assembly);
+                ToolManager.RegisterFromAssembly(assembly);
+                MoodManager.RegisterFromAssembly(assembly);
             }
-            catch (Exception ex)
+            catch
             {
-                LLMEngine.Logger?.LogError(ex, "Failed to disconnect from LLM server: {Message}", ex.Message);
+                // Load or scan failed (bad assembly, ReflectionTypeLoadException...): unmark the
+                // path so retrying this plugin in the same session is not silently ignored.
+                _loadedPluginPaths.Remove(fullPath);
+                throw;
             }
-            finally
+        }
+
+        /// <summary>
+        /// Loads all plugin DLLs from a directory, calling <see cref="RegisterPlugin"/> for each match.
+        /// Returns silently if the directory does not exist. Errors for individual DLLs are logged
+        /// and do not prevent other DLLs from loading.
+        /// </summary>
+        /// <param name="directoryPath">Path to the plugins folder.</param>
+        /// <param name="searchPattern">File search pattern; defaults to <c>*.dll</c>.</param>
+        public static void RegisterPluginsFromDirectory(string directoryPath, string searchPattern = "*.dll")
+        {
+            if (!Directory.Exists(directoryPath))
+                return;
+
+            foreach (var dll in Directory.GetFiles(directoryPath, searchPattern))
             {
-                InvalidatePromptCache();
-                Client = null;
-                PromptBuilder = null;
-                Status = SystemStatus.NotInit;
+                try
+                {
+                    RegisterPlugin(dll);
+                }
+                catch (Exception ex)
+                {
+                    Logger?.LogError(ex, "Failed to load plugin DLL: {dll}", Path.GetFileName(dll));
+                }
             }
         }
 
         #endregion
+
 
         #region *** Persona Management ***
 
@@ -857,6 +621,7 @@ namespace LetheAISharp.LLM
         public static GroupPersonaBase? GetGroupPersona() => Bot as GroupPersonaBase;
 
         #endregion
+
 
         #region *** Full Communications (Send/reroll messages using History, RAG, and all features) ***
 
@@ -1003,6 +768,7 @@ namespace LetheAISharp.LLM
 
         #endregion
 
+
         #region *** Simple LLM Queries (provide full prompt, get response) ***
 
         /// <summary>
@@ -1118,6 +884,7 @@ namespace LetheAISharp.LLM
         }
 
         #endregion
+
 
         #region *** Utility Functions ***
 
@@ -1239,6 +1006,42 @@ namespace LetheAISharp.LLM
 
 
         #region *** Private and Internal Methods ***
+
+        /// <summary>
+        /// Forwards the client's live tool activity as inference segments: a <see cref="InferenceChannel.ToolCall"/>
+        /// segment when a call starts executing, a <see cref="InferenceChannel.ToolResult"/> segment when it finishes.
+        /// </summary>
+        private static void Client_ToolActivity(object? sender, ToolActivityEventArgs e)
+        {
+            if (IsOperationCancelled)
+                return;
+            if (e.Record is null)
+            {
+                _liveToolCallIds.Add(e.Call.CallId);
+                RaiseInferenceSegment(new InferenceSegment
+                {
+                    Channel = InferenceChannel.ToolCall,
+                    ToolCall = e.Call,
+                    IsComplete = false
+                });
+                return;
+            }
+            RaiseInferenceSegment(new InferenceSegment
+            {
+                Channel = InferenceChannel.ToolResult,
+                ToolResult = new ToolResultInfo
+                {
+                    CallId = e.Record.CallId,
+                    FunctionName = e.Record.FunctionName,
+                    Success = e.Record.Success,
+                    ResultJson = e.Record.ResultJson,
+                    Error = e.Record.Error,
+                    Images = e.Record.Images,
+                    Duration = e.Record.Duration
+                },
+                IsComplete = true
+            });
+        }
 
         /// <summary>
         /// Handles streaming message events from the client, processing incoming tokens and managing the completion of
@@ -1826,6 +1629,267 @@ namespace LetheAISharp.LLM
                 // cancelled or failed before the normal logging point. Only the bot's response gets discarded.
                 if (!messageLogged && !string.IsNullOrEmpty(message.Message))
                     Bot.History.LogMessage(message);
+            }
+        }
+
+        #endregion
+
+        #region *** Turn and operation state (internal) ***
+
+        // Everything that decides "is something running?" and "can it be cancelled?" lives here:
+        //
+        //  Status             UI facing. Busy for the whole of a chat turn (preparation steps included) or of a standalone query.
+        //  LLMBusy            The model slot. Claimed atomically around a wire call, and for nothing else.
+        //  _turnActive        A chat turn (send / reroll / impersonate / add bot message) is running. At most one at a time.
+        //  _turnCts           Cancellation scope of that turn. Cancelled by CancelGeneration, checked between the turn's steps,
+        //                     and linked into every wire call the turn (or a nested SimpleQuery) makes.
+        //  _queryCts          Same thing for a standalone SimpleQuery / SimpleQueryStreaming (no turn around it).
+        //  _completionRaised  Exactly-once guard for OnInferenceCompleted within the current streaming operation.
+        //  _turnError         Set when the turn failed before/while talking to the backend, reported through the completion event.
+        private static readonly Lock _stateLock = new();
+        private static CancellationTokenSource? _turnCts;
+        private static CancellationTokenSource? _queryCts;
+        private static bool _turnActive;
+        private static bool _completionRaised;
+        private static string? _turnError;
+
+        /// <summary> True when the operation currently running (turn or standalone query) was asked to cancel. </summary>
+        private static bool IsOperationCancelled => (_turnCts?.IsCancellationRequested ?? false) || (_queryCts?.IsCancellationRequested ?? false);
+
+        /// <summary>
+        /// Atomically claims the model slot. Returns false when someone else holds it.
+        /// </summary>
+        private static bool TryClaimWire(bool simpleQuery)
+        {
+            lock (_stateLock)
+            {
+                if (LLMBusy)
+                    return false;
+                LLMBusy = true;
+                _isSimpleQuery = simpleQuery;
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Waits for the model slot (held by an agent query, for instance) and claims it. Cancellable.
+        /// </summary>
+        private static async Task ClaimWireAsync(bool simpleQuery, CancellationToken ct)
+        {
+            var warned = false;
+            while (!TryClaimWire(simpleQuery))
+            {
+                if (!warned)
+                {
+                    warned = true;
+                    logger?.LogInformation("[Core] Waiting for the model slot to be released.");
+                }
+                await Task.Delay(50, ct).ConfigureAwait(false);
+            }
+        }
+
+        private static void ReleaseWire()
+        {
+            lock (_stateLock)
+            {
+                LLMBusy = false;
+                _isSimpleQuery = false;
+            }
+        }
+
+        /// <summary>
+        /// Starts a chat turn: refuses when anything is already running, otherwise flips the engine to Busy
+        /// right away (the preparation steps - plugins, memory, prompt building - are part of the turn).
+        /// </summary>
+        private static bool TryBeginTurn(out CancellationToken token)
+        {
+            lock (_stateLock)
+            {
+                if (_turnActive || LLMBusy || status == SystemStatus.Busy || Client == null || PromptBuilder == null)
+                {
+                    token = default;
+                    return false;
+                }
+                _turnActive = true;
+                _turnError = null;
+                _completionRaised = false;
+                _turnCts?.Dispose();
+                _turnCts = new CancellationTokenSource();
+                token = _turnCts.Token;
+            }
+            // Leftovers of the previous response must not leak into this turn (a cancel before the first token would report them).
+            ResetStreamingState();
+            Status = SystemStatus.Busy;
+            return true;
+        }
+
+        private static void EndTurn()
+        {
+            CancellationTokenSource? cts;
+            lock (_stateLock)
+            {
+                _turnActive = false;
+                cts = _turnCts;
+                _turnCts = null;
+            }
+            cts?.Dispose();
+            // Only Busy goes back to Ready: Disconnect() may have moved us to NotInit in the meantime.
+            if (status == SystemStatus.Busy)
+                Status = SystemStatus.Ready;
+        }
+
+        /// <summary>
+        /// Runs one chat turn. Contract: when this returns true, the turn was started and exactly one
+        /// <see cref="OnInferenceCompleted"/> has been raised for it (normal, error or cancelled).
+        /// Returns false, and raises nothing, when the turn could not start (engine busy or not connected).
+        /// </summary>
+        private static async Task<bool> RunTurn(Func<CancellationToken, Task> body)
+        {
+            if (!TryBeginTurn(out var ct))
+            {
+                logger?.LogWarning("[Core] Generation request ignored: the engine is busy or not connected.");
+                return false;
+            }
+            try
+            {
+                await body(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                logger?.LogInformation("[Core] Generation cancelled.");
+            }
+            catch (Exception ex)
+            {
+                _turnError = $"Error during generation: {ex.Message}";
+                logger?.LogError(ex, "[Core] Error during generation: {Message}", ex.Message);
+            }
+            finally
+            {
+                try
+                {
+                    EnsureCompletion(_turnError, ct);
+                }
+                catch (Exception ex)
+                {
+                    logger?.LogError(ex, "[Core] Error while finalizing the generation: {Message}", ex.Message);
+                }
+                EndTurn();
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Guarantees <see cref="OnInferenceCompleted"/> was raised once for the operation that just ended.
+        /// Backends are inconsistent when interrupted (some send nothing, some a fake error, some a stop), so the
+        /// engine is the one reporting a cancellation, whatever the backend did.
+        /// </summary>
+        private static void EnsureCompletion(string? error, CancellationToken ct)
+        {
+            if (_completionRaised)
+                return;
+
+            var (think, talk) = textStreamReceiver.GetCurrentBuffers();
+            if (ct.IsCancellationRequested)
+            {
+                _completionRaised = true;
+                StreamingTextProgress.Clear();
+                RaiseInferenceCompleted(new InferenceResult
+                {
+                    Response = talk.Trim(),
+                    ThinkingContent = think.Length > 0 ? think.Trim() : null,
+                    FinishReason = "cancelled",
+                    WasCancelled = true
+                });
+                return;
+            }
+
+            if (error != null || (talk.Length == 0 && think.Length == 0))
+            {
+                _completionRaised = true;
+                StreamingTextProgress.Clear();
+                RaiseInferenceCompleted(new InferenceResult
+                {
+                    Response = error ?? "The backend ended the response without sending anything.",
+                    FinishReason = "error"
+                });
+                return;
+            }
+
+            // The backend stopped talking without a final event (dropped connection, backend that never says "stop").
+            logger?.LogWarning("[Core] The backend ended the stream without a completion event, finalizing with what was received.");
+            Client_StreamingMessageReceived(Bot, new LLMTokenStreamingEventArgs(string.Empty, "stop"));
+        }
+
+        /// <summary>
+        /// Streaming wire call of a chat turn. Waits for the model slot if an agent query is holding it.
+        /// </summary>
+        private static async Task StreamWireAsync(object query, CancellationToken ct)
+        {
+            await ClaimWireAsync(simpleQuery: false, ct).ConfigureAwait(false);
+            try
+            {
+                ct.ThrowIfCancellationRequested();
+                var client = Client ?? throw new InvalidOperationException("The backend was disconnected.");
+                await client.GenerateTextStreaming(query, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                ReleaseWire();
+            }
+        }
+
+        /// <summary>
+        /// Creates the cancellation scope of a standalone query. Inside a chat turn (plugin pre-pass) the query joins the
+        /// turn's scope, so cancelling the turn cancels it too.
+        /// </summary>
+        private static CancellationTokenSource BeginQueryScope(CancellationToken caller)
+        {
+            lock (_stateLock)
+            {
+                if (_turnActive && _turnCts != null)
+                    return LinkSafe(caller, _turnCts.Token);
+                var scope = LinkSafe(caller, default);
+                _queryCts = scope;
+                return scope;
+            }
+        }
+
+        /// <summary>
+        /// Links the caller's token (which may belong to an already disposed source: agents recycle theirs) with an optional
+        /// engine token. A dead caller token is simply ignored.
+        /// </summary>
+        private static CancellationTokenSource LinkSafe(CancellationToken caller, CancellationToken engine)
+        {
+            try
+            {
+                return CancellationTokenSource.CreateLinkedTokenSource(caller, engine);
+            }
+            catch (ObjectDisposedException)
+            {
+                return CancellationTokenSource.CreateLinkedTokenSource(engine);
+            }
+        }
+
+        private static void EndQueryScope(CancellationTokenSource scope)
+        {
+            lock (_stateLock)
+            {
+                if (ReferenceEquals(_queryCts, scope))
+                    _queryCts = null;
+            }
+            scope.Dispose();
+        }
+
+        /// <summary>
+        /// Used by the "think prefill" feature: feeds the prefill text as if the model had written it.
+        /// </summary>
+        private static void EmitThinkPrefill(bool roleAllowsIt)
+        {
+            if (roleAllowsIt && Instruct.PrefillThinking && !string.IsNullOrEmpty(Instruct.ThinkingStart) && !ToolCallsLoaded && Client?.AllowPrefill == true)
+            {
+                var prefill = Instruct.GetThinkPrefill();
+                if (!string.IsNullOrWhiteSpace(prefill))
+                    Client_StreamingMessageReceived(Bot, new LLMTokenStreamingEventArgs(prefill, null, null));
             }
         }
 
