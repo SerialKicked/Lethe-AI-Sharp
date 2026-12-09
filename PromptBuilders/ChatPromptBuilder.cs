@@ -248,6 +248,20 @@ namespace LetheAISharp
         }
 
         /// <summary>
+        /// Builds the chat template arguments shared by generation and llama.cpp's fallback token counter.
+        /// </summary>
+        internal static Dictionary<string, object> CreateChatTemplateKwargs()
+        {
+            var kwargs = new Dictionary<string, object>
+            {
+                { "enable_thinking", !LLMEngine.Settings.DisableThinking }
+            };
+            if (!LLMEngine.Settings.DisableThinking && !string.IsNullOrWhiteSpace(LLMEngine.Settings.ReasoningEffort))
+                kwargs["reasoning_effort"] = LLMEngine.Settings.ReasoningEffort.Trim();
+            return kwargs;
+        }
+
+        /// <summary>
         /// Converts <paramref name="workingprompt"/> into the final <see cref="ChatRequest"/>: message
         /// conversion, image pruning, prefill, sampler import, tool definitions and template kwargs.
         /// This is the single construction site for the outgoing request, so an exact token count taken
@@ -354,10 +368,7 @@ namespace LetheAISharp
                     maxTokens: responseoverride == -1 ? LLMEngine.Settings.MaxReplyLength : responseoverride,
                     temperature: temp)
                 {
-                    chat_template_kwargs = new Dictionary<string, object>()
-                        {
-                            { "enable_thinking", !LLMEngine.Settings.DisableThinking }
-                        }
+                    chat_template_kwargs = CreateChatTemplateKwargs()
                 };
                 req.ImportFromGenerationInput(LLMEngine.Sampler);
                 return req;
@@ -376,7 +387,7 @@ namespace LetheAISharp
                     parallelToolCalls: LLMEngine.Client?.SupportParallelToolCall ?? false,
                     maxTokens: responseoverride == -1 ? LLMEngine.Settings.MaxReplyLength : responseoverride,
                     temperature: temp);
-                req.chat_template_kwargs = new Dictionary<string, object>();
+                req.chat_template_kwargs = CreateChatTemplateKwargs();
                 if (_currentSchema is not null)
                 {
                     req.chat_template_kwargs["add_generation_prompt"] = false;
@@ -385,7 +396,6 @@ namespace LetheAISharp
                 }
                 else
                 {
-                    req.chat_template_kwargs["enable_thinking"] = !LLMEngine.Settings.DisableThinking;
                     req.add_generation_prompt = null;
                 }
                 req.ImportFromGenerationInput(LLMEngine.Sampler);

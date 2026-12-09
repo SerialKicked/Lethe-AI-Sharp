@@ -137,6 +137,13 @@ namespace LetheAISharp.Files
             "Also useful for non-thinking models, so they can share the same instruction template with their thinking counter-part.")]
         public bool DisableThinking { get; set; } = false;
 
+        /// <summary>
+        /// Optional reasoning effort sent to chat-completion backends as the reasoning_effort chat template keyword argument.
+        /// An empty value uses the backend or model default. Custom values are supported.
+        /// </summary>
+        [Description("Reasoning effort sent as the reasoning_effort chat template keyword argument in chat-completion mode. Leave empty to use the backend or model default. Custom values are supported.")]
+        public string ReasoningEffort { get; set; } = string.Empty;
+
         /// <summary> 
         /// Move all RAG, WorldInfo, and Brain entries to the system prompt independantly of their respective settings. 
         /// Some models perform better with such info in the system prompt, while others prefer it in the main dialog.

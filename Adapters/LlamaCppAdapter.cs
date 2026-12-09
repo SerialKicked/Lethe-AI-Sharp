@@ -337,10 +337,7 @@ namespace LetheAISharp.API
                     {
                         messages = chatMessages,
                         tools = BuildTemplateTools(),
-                        chat_template_kwargs = new Dictionary<string, object>
-                        {
-                            { "enable_thinking", !LLMEngine.Settings.DisableThinking }
-                        },
+                        chat_template_kwargs = ChatPromptBuilder.CreateChatTemplateKwargs(),
                         add_generation_prompt = LLMEngine.AddGenerationPromptOverride
                     });
                     if (!string.IsNullOrEmpty(templated?.prompt))
