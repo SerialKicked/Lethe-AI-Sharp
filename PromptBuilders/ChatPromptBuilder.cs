@@ -284,7 +284,7 @@ namespace LetheAISharp
                             {
                                 // Images come before the text part, so lst[0] is not necessarily text.
                                 var textIdx = lst.FindIndex(c => c.Type == ContentType.Text);
-                                var note = "[System Note] " + mess.Content.ToString() + "[/System Note]" + LLMEngine.NewLine;
+                                var note = "[System Note] " + mess.Content.ToString() + " [/System Note]" + LLMEngine.NewLine;
                                 if (textIdx >= 0)
                                     lst[textIdx] = new Content(ContentType.Text, note + lst[textIdx].Text);
                                 else
@@ -292,7 +292,26 @@ namespace LetheAISharp
                             }
                             else
                             {
-                                next.Content = "[System Note] " + mess.Content.ToString() + "[/System Note]" + LLMEngine.NewLine + next.Content.ToString();                            
+                                next.Content = "[System Note] " + mess.Content.ToString() + " [/System Note]" + LLMEngine.NewLine + next.Content.ToString();                            
+                            }
+                            finalprompt.RemoveAt(i);
+                        }
+                        else if (i - 1 >= 0 && finalprompt[i - 1].Role == Role.User)
+                        {
+                            var prev = finalprompt[i - 1];
+                            if (prev.Content is List<Content> lst)
+                            {
+                                // Images come before the text part, so lst[0] is not necessarily text.
+                                var textIdx = lst.FindIndex(c => c.Type == ContentType.Text);
+                                var note = LLMEngine.NewLine + LLMEngine.NewLine + "[System Note] " + mess.Content.ToString() + " [/System Note]";
+                                if (textIdx >= 0)
+                                    lst[textIdx] = new Content(ContentType.Text, lst[textIdx].Text + note);
+                                else
+                                    lst.Add(new Content(ContentType.Text, note));
+                            }
+                            else
+                            {
+                                prev.Content = prev.Content.ToString() + LLMEngine.NewLine + LLMEngine.NewLine + "[System Note] " + mess.Content.ToString() + " [/System Note]";
                             }
                             finalprompt.RemoveAt(i);
                         }

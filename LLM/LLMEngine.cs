@@ -1408,7 +1408,6 @@ namespace LetheAISharp.LLM
 
             // Core facts section: top-ranked extracted facts about the user, inserted before session history
             // so the bot has durable user knowledge that doesn't depend on RAG similarity alone.
-
             // check if raw prompt contains "{{userfacts}}" already, if so, don't add the core facts section, because the user has already added it to the system prompt
             if (!rawprompt.ToString().Contains("{{userfacts}}", StringComparison.OrdinalIgnoreCase))
             {

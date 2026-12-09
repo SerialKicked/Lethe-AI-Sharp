@@ -577,7 +577,6 @@ namespace LetheAISharp.Files
 
         #endregion
 
-
         #region *** Group Chat Settings ***
 
         /// <summary>

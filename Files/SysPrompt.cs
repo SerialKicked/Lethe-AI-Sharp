@@ -25,7 +25,7 @@ namespace LetheAISharp.Files
         /// <summary>
         /// The title of the section used for RAG and WorldInfo retrieved data that needs to be inserted into the system prompt.
         /// </summary>
-        public string WorldInfoTitle { get; set; } = "# Important Memories";
+        public string WorldInfoTitle { get; set; } = "# Relevant Memories";
 
         /// <summary>
         /// The title of the scenario section. Scenarios are loaded from the currently loaded Bot persona, but can be overridden in the LLM settings.
@@ -42,13 +42,13 @@ namespace LetheAISharp.Files
         /// <summary>
         /// The title for the summaries of previous chat sessions, if session memory is enabled.
         /// </summary>
-        public string SessionHistoryTitle { get; set; } = "# Previous Sessions" + LLMEngine.NewLine + LLMEngine.NewLine + "Below is a list of recent chat sessions between {{user}} and {{char}}.";
+        public string SessionHistoryTitle { get; set; } = "# Recent Sessions" + LLMEngine.NewLine + LLMEngine.NewLine + "Below is a list of recent chat sessions between {{user}} and {{char}}.";
 
         /// <summary>
         /// The title for the period summaries (past weeks, months, and quarters), if session memory and period summaries are enabled.
         /// This section is inserted before the previous sessions section.
         /// </summary>
-        public string PeriodHistoryTitle { get; set; } = "# Earlier History" + LLMEngine.NewLine + LLMEngine.NewLine + "Below is an overview of what happened between {{user}} and {{char}} during earlier periods, from oldest to most recent.";
+        public string PeriodHistoryTitle { get; set; } = "# Older History" + LLMEngine.NewLine + LLMEngine.NewLine + "Below is an overview of what happened between {{user}} and {{char}} during earlier periods, from oldest to most recent.";
 
         /// <summary>
         /// The title for the core facts section of the system prompt.
@@ -59,7 +59,6 @@ namespace LetheAISharp.Files
         public string CoreFactsTitle { get; set; } = "# Facts about {{user}}";
 
         public string SelfEditTitle { get; set; } = "# {{char}}'s personal thoughts";
-
 
         /// <summary>
         /// Category separator for other custom sections that may be added to the system prompt.

@@ -410,6 +410,8 @@ namespace LetheAISharp.Files
 
         public bool UpdateSysPromptForThinking(SingleMessage sysPrompt)
         {
+            if (LLMEngine.CompletionAPIType == CompletionType.Chat)
+                return false;
             if (!IsThinkFormat || LLMEngine.Settings.DisableThinking || sysPrompt.Role != AuthorRole.System)
                 return false;
             if (string.IsNullOrWhiteSpace(ThinkingSystemPromptPrefix) && string.IsNullOrWhiteSpace(ThinkingSystemPromptSuffix))
