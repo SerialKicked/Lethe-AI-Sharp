@@ -100,6 +100,14 @@ namespace LetheAISharp.Agent.Tools
         public List<string> GetRegisteredToolListIds() => [.. _toolLists.Keys];
 
         /// <summary>
+        /// Retrieves a registered toolset by identifier, regardless of whether it is currently allowed or available.
+        /// </summary>
+        /// <param name="id">The unique identifier of the toolset.</param>
+        /// <returns>The registered toolset, or null when no toolset has the specified identifier.</returns>
+        public IToolList? GetRegisteredToolset(string id) =>
+            !string.IsNullOrWhiteSpace(id) && _toolLists.TryGetValue(id, out var toolList) ? toolList : null;
+
+        /// <summary>
         /// Unregisters the tool list associated with the specified identifier and releases its resources.
         /// </summary>
         /// <remarks>If the tool list is found, its resources are released before removal. This method has
