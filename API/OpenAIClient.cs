@@ -224,14 +224,17 @@ namespace LetheAISharp.API
                                     else
                                     {
                                         var allowed = true;
+                                        string? denialReason = null;
                                         if (LLMEngine.ToolCallConfirmation != null && (LLMEngine.ToolManager.RequiresConfirmation(toolcall.Function?.Name ?? string.Empty) || LLMEngine.Settings.ToolCallsAlwaysManualConfirm))
                                         {
                                             // that's an UI call, so no ConfigureAwait(false) here, otherwise we might crash things at the UI level
-                                            allowed = await LLMEngine.ToolCallConfirmation(toolcall.Function?.Name ?? string.Empty, toolcall.Function?.Arguments?.ToJsonString() ?? string.Empty);
+                                            var confirmation = await LLMEngine.ToolCallConfirmation(toolcall.Function?.Name ?? string.Empty, toolcall.Function?.Arguments?.ToJsonString() ?? string.Empty);
+                                            allowed = confirmation.Allowed;
+                                            denialReason = confirmation.DenialReason;
                                         }
                                         if (!allowed)
                                         {
-                                            functionResult = "This tool call was denied by the user.";
+                                            functionResult = string.IsNullOrWhiteSpace(denialReason) ? LLMEngine.DefaultToolCallDenialMessage : denialReason;
                                             success = false;
                                         }
                                         else

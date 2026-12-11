@@ -104,13 +104,17 @@ namespace LetheAISharp.LLM
         /// <seealso cref="Files.SystemPrompt"/>"
         public static SystemPrompt SystemPrompt { get; set; } = new();
 
+        /// <summary>The default message sent to the model when the user denies a tool call.</summary>
+        public const string DefaultToolCallDenialMessage = "This tool call was denied by the user.";
+
         /// <summary> 
-        /// Delegate to be called before executing a tool call, with the tool name and arguments. If it returns false, the tool call will be cancelled. 
+        /// Delegate to be called before executing a tool call, with the tool name and arguments. The returned result determines
+        /// whether the call is cancelled and can provide a custom denial reason for the model.
         /// If left null, all tool calls will be executed without confirmation.
         /// </summary>
         /// <remarks>The application can use this to implement a confirmation step before executing potentially dangerous tool calls, 
         /// or to filter tool calls based on their arguments.</remarks>
-        public static Func<string, string, Task<bool>>? ToolCallConfirmation { get; set; }
+        public static Func<string, string, Task<ToolCallConfirmationResult>>? ToolCallConfirmation { get; set; }
 
         /// <summary>
         /// Used to register / unregister tools (for function calling persona) in a unified way across the system. 
