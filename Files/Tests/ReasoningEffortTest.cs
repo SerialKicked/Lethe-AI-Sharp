@@ -83,7 +83,7 @@ namespace LetheAISharp.Files.Tests
         private static void DisabledThinkingOmitsEffort()
         {
             LLMEngine.Settings.DisableThinking = true;
-            LLMEngine.Settings.ReasoningEffort = "high";
+            LLMEngine.Settings.ReasoningEffort = "off";
             var kwargs = ChatPromptBuilder.CreateChatTemplateKwargs();
             Check(!kwargs.ContainsKey("reasoning_effort") && Equals(kwargs["enable_thinking"], false),
                 "disabled thinking omits effort and disables thinking");

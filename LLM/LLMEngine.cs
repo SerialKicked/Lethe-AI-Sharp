@@ -7,6 +7,7 @@ using LetheAISharp.Moods;
 using LetheAISharp.Skills;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using OpenAI.Responses;
 using System;
 using System.Reflection;
@@ -1361,6 +1362,17 @@ namespace LetheAISharp.LLM
             }
         }
 
+        private static string GetToolSystemPromptInstruction(IToolList toolList)
+        {
+            if (toolList is IConfigurableToolList configurable &&
+                configurable.Settings.GetValues().TryGetValue("SystemInstruction", StringComparison.Ordinal, out var setting) &&
+                setting.Type == JTokenType.String)
+            {
+                return setting.Value<string>() ?? string.Empty;
+            }
+            return toolList.SystemPromptInstruction;
+        }
+
         /// <summary>
         /// Generates the system prompt content.
         /// </summary>
@@ -1386,9 +1398,9 @@ namespace LetheAISharp.LLM
             var syspromptentries = Settings.MoveAllInsertsToSysPrompt ? dataInserts : dataInserts.GetEntriesByPosition(-1);
             if (syspromptentries.Count > 0)
             {
-                rawprompt.AppendLinuxLine($"{NewLine}{SystemPrompt.WorldInfoTitle}").AppendLinuxLine();
+                rawprompt.AppendLinuxLine($"{NewLine}{SystemPrompt.WorldInfoTitle}");
                 foreach (var item in syspromptentries)
-                    rawprompt.AppendLinuxLine(item.ToContent());
+                    rawprompt.AppendLinuxLine().AppendLinuxLine(item.ToContent());
             }
 
             if (Settings.SessionMemorySystem && History.Sessions.Count > 1)
@@ -1428,20 +1440,32 @@ namespace LetheAISharp.LLM
 
             if (ToolCallsLoaded)
             {
+                bool tooltitle = false;
                 if (!string.IsNullOrEmpty(Settings.ToolInstructions))
                 {
                     rawprompt.AppendLinuxLine($"{NewLine}{SystemPrompt.CategorySeparator} Tool-use Enforcement").AppendLinuxLine();
+                    tooltitle = true;
                     rawprompt.AppendLinuxLine(Settings.ToolInstructions.CleanupAndTrim());
                 }
                 if (Settings.ToolCallsAddSystemPromptNote)
                 {
-                    var tools = ToolManager.GetToolsets().Where(e => !string.IsNullOrEmpty(e.SystemPromptInstruction));
-                    if (tools.Any())
+                    var toolInstructions = ToolManager.GetToolsets()
+                        .Select(GetToolSystemPromptInstruction)
+                        .Where(instruction => !string.IsNullOrEmpty(instruction)).Distinct()
+                        .ToList();
+                    if (toolInstructions.Count > 0)
                     {
-                        rawprompt.AppendLinuxLine($"{NewLine}{SystemPrompt.CategorySeparator} Tool-use Notes").AppendLinuxLine();
-                        foreach (var tool in tools)
+                        if (!tooltitle)
                         {
-                            rawprompt.AppendLinuxLine(tool.SystemPromptInstruction);
+                            rawprompt.AppendLinuxLine($"{NewLine}{SystemPrompt.CategorySeparator} Tool-use Guidance").AppendLinuxLine();
+                        }
+                        else
+                        {
+                            rawprompt.AppendLinuxLine();
+                        }
+                        foreach (var instruction in toolInstructions)
+                        {
+                            rawprompt.AppendLinuxLine(instruction).AppendLinuxLine();
                         }
                     }
                 }

@@ -50,7 +50,7 @@ namespace LetheAISharp.Files
             "- KoboldAPI is a good choice for text completion\n" +
             "- Generic OpenAI API support for chat completion.\n" +
             "- LLamaSharp is the integrated llama.cpp-based text completion backend.")]        
-        public BackendAPI BackendAPI { get; set; } = BackendAPI.KoboldAPI;
+        public BackendAPI BackendAPI { get; set; } = BackendAPI.LlamaCpp;
 
         /// <summary>
         /// When set to true, if the backend supports it, tool calls will be made in parallel instead of sequentially. 
@@ -144,13 +144,16 @@ namespace LetheAISharp.Files
         [Description("Reasoning effort sent as the reasoning_effort chat template keyword argument in chat-completion mode. Leave empty to use the backend or model default. Custom values are supported.")]
         public string ReasoningEffort { get; set; } = string.Empty;
 
+        [Description("Preserve the thinking block in past messages.")]
+        public bool? PreserveThinking { get; set; } = false;
+
         /// <summary> 
         /// Move all RAG, WorldInfo, and Brain entries to the system prompt independantly of their respective settings. 
         /// Some models perform better with such info in the system prompt, while others prefer it in the main dialog.
         /// </summary>
         [Description("Move all RAG, WorldInfo, and Brain entries to the system prompt independently of their respective settings.\n" +
             "Some models (generally modern ones) perform better with such info in the system prompt, while others prefer it in the main dialog.")]
-        public bool MoveAllInsertsToSysPrompt { get; set; } = false;
+        public bool MoveAllInsertsToSysPrompt { get; set; } = true;
 
         /// <summary>
         /// If set to true (default) and the active chat session is not the lastest, date, mood and memories (with Natural insert policy)
@@ -169,7 +172,7 @@ namespace LetheAISharp.Files
         public bool AddNamesToPrompt { get; set; } = false;
 
         [Description("If enabled, the system message will be merged into the following user message. Useful when the template or model does not handle system messages mid-conversation.\n Only useful in ChatCompletion mode.")]
-        public bool MergeSystemMessageInUserMessage { get; set; } = false;
+        public bool MergeSystemMessageInUserMessage { get; set; } = true;
 
         #endregion
 
@@ -192,7 +195,7 @@ namespace LetheAISharp.Files
         /// </summary>
         [Description("Maximum number of tool call rounds the agent can perform during a single generation.\n" +
             "This serves as a safeguard against infinite loops in tool calling. Depending on the complexity of the task and the tools available, you may want to adjust this number.")]
-        public int ToolCallLimit { get; set; } = 10;
+        public int ToolCallLimit { get; set; } = 0;
 
         /// <summary>
         /// Limit the number of tool chains (call + results) to keep in the prompt to save tokens. Should be equal or higher than ToolCallLimit.
@@ -200,7 +203,7 @@ namespace LetheAISharp.Files
         /// </summary>
         [Description("Limit the number of tool chains (call + results) to keep in the prompt to save tokens. Should be equal or higher than ToolCallLimit.\n" +
             "This reduces the context length and improves performance when many tool calls are made. Set to 0 to keep all tool calls in the prompt.")]
-        public int ToolCallChainLimit { get; set; } = 15;
+        public int ToolCallChainLimit { get; set; } = 10;
 
         /// <summary>
         /// Maximum number of tokens a single mid-chain tool-calling round may generate (reasoning + tool call).
@@ -253,7 +256,7 @@ namespace LetheAISharp.Files
 
         /// <summary> Max length for the bot's reply. </summary>
         [Description("Max length for the bot's reply. This setting determines the maximum number of tokens the model can generate in a single response.")]
-        public int MaxReplyLength { get; set; } = 512;
+        public int MaxReplyLength { get; set; } = 1024;
 
         /// <summary>
         /// Chat completion only. When the prompt has to be trimmed to fit the context, the trimming may stop as soon as the
@@ -266,7 +269,7 @@ namespace LetheAISharp.Files
         public int PromptTrimLeeway { get; set; } = 0;
 
         /// <summary> Image embedding size (depends on the embedding model, but 768 is the most common one) </summary>
-        [Description("Image embedding size (depends on the embedding model, but 768 is the most common one)\n" +
+        [Description("Image embedding size (depends on the embedding model, but 768 is a common one)\n" +
             "This is the number of tokens used by each image being sent to the model. Important for accurate calculations.\n" +
             "Image support is only available on specific models and in chat completion mode.")]
         public int ImageEmbeddingSize { get; set; } = 768;
@@ -290,7 +293,7 @@ namespace LetheAISharp.Files
         /// </summary>
         [Description("When enabled, summaries of previous chat sessions will be inserted into the system prompt to provide extended context.\n" +
             "This allows the model to have access to information from past interactions, which improves continuity and relevance in conversations.")]
-        public bool SessionMemorySystem { get; set; } = false;
+        public bool SessionMemorySystem { get; set; } = true;
 
         /// <summary> Should the chatlog contains only the latest/current chat session or as much dialog as we can fit in? </summary>
         [Description("Determines how much of the chat history is included in the prompt.\n" +
@@ -337,7 +340,7 @@ namespace LetheAISharp.Files
             "Cutting in the middle provide the more balanced overview, capturing both the beginning and the end, which is useful for understanding the flow of the conversation.\n" +
             "However, it may miss important details in the middle. Cutting at the end ensures that the most recent and potentially relevant information is included, but it may\n" +
             "omit important context from earlier in the conversation.")]
-        public bool CutInTheMiddleSummaryStrategy = false;
+        public bool CutInTheMiddleSummaryStrategy = true;
 
         /// <summary>
         /// Format the memory entries generated by the Brain and Task to be inserted in a format that reduces hallucination.
@@ -345,7 +348,7 @@ namespace LetheAISharp.Files
         [Description("Format the memory entries generated by the Brain and Task to be inserted in a format that reduces hallucination.\n" +
             "When enabled, the system will attempt to format the memory entries in a way that is less likely to cause hallucinations when recalled by the model.\n" +
             "This require more tokens to store the same information.")]
-        public bool AntiHallucinationMemoryFormat { get; set; } = true;
+        public bool AntiHallucinationMemoryFormat { get; set; } = false;
 
         /// <summary> 
         /// If false, the standard summary from the structured output will be used instead (generally more concise and faster to generate).
@@ -429,7 +432,7 @@ namespace LetheAISharp.Files
         [Description("Index at which RAG entries will be inserted in the chatlog. Set to -1 to insert in the system prompt.\n" +
             "This determines where the retrieved information from RAG will be placed in the conversation history, allowing for better integration of\n" +
             "relevant past interactions and contextual data into the ongoing dialogue.")]
-        public int RAGIndex { get; set; } = 3;
+        public int RAGIndex { get; set; } = -1;
 
         /// <summary> Embedding size (depends on the embedding model) </summary>
         [Description("Embedding size (depends on the embedding model).\n" +
@@ -444,7 +447,7 @@ namespace LetheAISharp.Files
         /// <summary> Max distance for an entry to be retrieved (SmallWorld / HNSW.NET implementation) </summary>
         [Description("Max distance for an entry to be retrieved (SmallWorld / HNSW.NET implementation).\n" +
             "This setting determines the maximum allowable distance between the query and the entries in the vector space for them to be considered relevant.")]
-        public float RAGDistanceCutOff { get; set; } = 0.15f;
+        public float RAGDistanceCutOff { get; set; } = 0.115f;
 
         /// <summary>
         /// Cosine distance threshold for RAG entry deduplication. If a new entry's embedding is within this distance of an existing entry, it is treated as the same entry and won't be added to the index.
@@ -460,7 +463,7 @@ namespace LetheAISharp.Files
             "- 'Simple:' Faster retrieval with a potential trade-off in accuracy.\n" +
             "- 'Heuristic:' It uses a more sophisticated approach to select neighbors, which can improve relevance with older character with a lot of data.\n" +
             "- 'Exact:' calculates the exact distance for all entries, Best accuracy but a lot slower, especially with larger datasets.")]
-        public RAGSelectionHeuristic RAGHeuristic { get; set; } = RAGSelectionHeuristic.SelectSimple;
+        public RAGSelectionHeuristic RAGHeuristic { get; set; } = RAGSelectionHeuristic.SelectHeuristic;
 
         #endregion
 
@@ -598,7 +601,7 @@ namespace LetheAISharp.Files
             "- 'ActiveOnly': They see only past sessions where they were active.\n" +
             "- 'None': They don't see any past sessions.\n\n" +
             "This setting is relevant when the Session Memory System is enabled, as it controls the visibility of past session summaries for secondary personas in group chat scenarios.")]
-        public GroupChatPastSessionMode GroupSecondaryPersonaSeePastSessions { get; set; } = GroupChatPastSessionMode.All;
+        public GroupChatPastSessionMode GroupSecondaryPersonaSeePastSessions { get; set; } = GroupChatPastSessionMode.ActiveOnly;
 
         /// <summary>
         /// If set to true, the Group Chat messages will alternate between user and bot role for each persona independantly of who sent the message.
@@ -616,6 +619,7 @@ namespace LetheAISharp.Files
         [Description("Indicates whether group session data should be committed to the secondary personas' history when ending or starting a new chat session.\n" +
             "By default, only the main persona's history will be updated (false). If you want group chat activities to be added to the secondary personas' memory, set this to true.\n")]
         public bool CommitGroupSessionToSecondaryPersonaHistory { get; set; } = false;
+
         [Description("For thinking models, indicates whether the thinking block should be used to insert who the model is supposed to impersonate.\n" +
             "This only work when prefill is available (text completion mode, generally) and if the selected instruction format is setup for it.")]
         public bool GroupChatInfoThinkingBlock { get; set; } = true;

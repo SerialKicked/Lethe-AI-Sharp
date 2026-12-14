@@ -231,10 +231,11 @@ namespace LetheAISharp.LLM
             if (ExampleDialogs.Count == 0)
                 return string.Empty;
             var str = new StringBuilder();
-            str.AppendLinuxLine($"Important guidelines for {Name} to follow:");
             foreach (var item in ExampleDialogs)
-                str.AppendLinuxLine("- " + item.Replace("{{user}}", othername).Replace("{{char}}", Name).Replace("{{mchar}}", Name));
-            return str.ToString().CleanupAndTrim();
+                str.AppendLinuxLine(item);
+            var res = str.ToString();
+            res = res.Replace("{{user}}", othername).Replace("{{char}}", Name).Replace("{{mchar}}", Name);
+            return res.CleanupAndTrim();
         }
 
         public virtual string GetWelcomeLine(string othername)

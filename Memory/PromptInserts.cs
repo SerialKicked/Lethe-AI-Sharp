@@ -23,14 +23,14 @@ namespace LetheAISharp.Memory
             Memory.Touch();
             if (Memory is ChatSession info)
             {
-                return info.ToSnippet(TitleInsertType.Bold, LLMEngine.Bot.DatesInSessionSummaries, false, true);
+                return info.ToSnippet(TitleInsertType.MarkdownH2, LLMEngine.Bot.DatesInSessionSummaries, false, true);
             }
             else
             {
-                var hastitle = Memory.Category == MemoryType.Person || Memory.Category == MemoryType.Location || Memory.Category == MemoryType.Event || Memory.Category == MemoryType.Journal;
+                var hastitle = !string.IsNullOrEmpty(Memory.Name); //  Memory.Category == MemoryType.Person || Memory.Category == MemoryType.Location || Memory.Category == MemoryType.Event || Memory.Category == MemoryType.Journal;
                 var compress = hastitle;
                 var hasdate = Memory.Category == MemoryType.Journal || Memory.Category == MemoryType.Event;
-                return Memory.ToSnippet(hastitle ? TitleInsertType.Bold : TitleInsertType.None, hasdate, false, false);
+                return Memory.ToSnippet(hastitle ? TitleInsertType.MarkdownH2 : TitleInsertType.None, hasdate, false, false);
             }
         }
     }

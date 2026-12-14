@@ -17,6 +17,23 @@ internal sealed class ReadTools : IToolList, IConfigurableToolList
 
 Toolsets that do not implement `IConfigurableToolList` remain unchanged and simply have no Configure action in the host.
 
+## Overriding the system prompt instruction
+
+A configurable toolset can declare a string setting with the exact key `SystemInstruction` to replace its `IToolList.SystemPromptInstruction` when the system prompt is built. `ToolSettingEditor.MultilineText` is suitable for longer instructions:
+
+```csharp
+new ToolSettingDefinition
+{
+    Key = "SystemInstruction",
+    DisplayName = "System instruction",
+    Description = "Instructions added to the system prompt while this toolset is active.",
+    Editor = ToolSettingEditor.MultilineText,
+    DefaultValue = new JValue("Use these tools when they are relevant to the user's request.")
+}
+```
+
+An empty string suppresses the toolset's contribution to the Tool-use Notes section. Toolsets without settings, or whose values do not contain a string `SystemInstruction` field, continue to use their existing `SystemPromptInstruction`.
+
 ## JSON-backed provider
 
 Derive from `JsonToolSettingsProvider` to store settings in one JSON object. The base class handles default creation, detached values, common validation, saving, and preservation of undeclared JSON properties.

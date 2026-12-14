@@ -197,6 +197,9 @@ namespace LetheAISharp.Files
                     if (session.StartTime < coverageStart)
                         coverageStart = session.StartTime;
                 }
+                else
+                    break;
+
                 if (tokensleft <= 0)
                     break;
                 if (count >= maxCount)
@@ -457,7 +460,7 @@ namespace LetheAISharp.Files
             {
                 PeriodType.Week => ("week", "1 to 2 paragraphs", 1024),
                 PeriodType.Month => ("month", "2 to 3 paragraphs", 1536),
-                _ => ("quarter", "2 to 4 paragraphs", 2048)
+                _ => ("quarter", "2 to 3 paragraphs", 2048)
             };
             if (!string.IsNullOrWhiteSpace(LLMEngine.Instruct.ThinkingStart))
                 replyln += 1024;
@@ -478,7 +481,7 @@ namespace LetheAISharp.Files
                 var requestedTask = "The entries above summarize the interactions between {{user}} and {{mchar}} during the " + periodName + " of " + label + ". " +
                     "Write a single consolidated summary of this " + periodName + ". Focus on the most significant events, topics, decisions, changes in their relationship, and plans that were made. " +
                     "Merge recurring topics instead of describing each entry separately, and keep the chronology clear. " +
-                    "Do not add a title, just write the summary directly. The summary should be " + length + " long.";
+                    "Do not add a title, just write the summary directly. The summary should be at most" + length + " long.";
 
                 availtokens -= promptbuild.GetTokenCount(AuthorRole.System, sysprompt);
                 availtokens -= promptbuild.GetTokenCount(AuthorRole.User, requestedTask);

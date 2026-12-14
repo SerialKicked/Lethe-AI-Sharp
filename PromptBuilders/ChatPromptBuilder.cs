@@ -258,6 +258,8 @@ namespace LetheAISharp
             };
             if (!LLMEngine.Settings.DisableThinking && !string.IsNullOrWhiteSpace(LLMEngine.Settings.ReasoningEffort))
                 kwargs["reasoning_effort"] = LLMEngine.Settings.ReasoningEffort.Trim();
+            if (LLMEngine.Settings.PreserveThinking is not null)
+                kwargs["preserve_thinking"] = LLMEngine.Settings.PreserveThinking;
             return kwargs;
         }
 
