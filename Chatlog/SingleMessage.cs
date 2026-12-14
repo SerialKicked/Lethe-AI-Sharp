@@ -183,13 +183,14 @@ namespace LetheAISharp.Files
                 return new Message(toolCall, Message);
             }
 
-            // Assistant tool-call-only messages: skip all name/image logic
-            if (Role == AuthorRole.Assistant && ToolCalls?.Count > 0 && string.IsNullOrEmpty(Message))
+            // Assistant tool-call messages: skip all name/image logic. Always sent with their tool_calls, even if
+            // the message somehow carries text: dropping them would orphan the tool results that follow, which
+            // some chat templates (Gemma 4) then silently discard, images included.
+            if (Role == AuthorRole.Assistant && ToolCalls?.Count > 0)
             {
                 var calls = new List<ToolCall>();
                 foreach (var toolCallRecord in ToolCalls)
                     calls.Add(toolCallRecord.ToToolcall());
-                // new system
                 return new Message(OpenAI.Role.Assistant, calls, Message);
             }
 

@@ -162,7 +162,8 @@ namespace LetheAISharp
         public object PromptToQuery(AuthorRole responserole = AuthorRole.Assistant, double tempoverride = -1, int responseoverride = -1, bool? overridePrefill = null, bool forceAltRoles = false)
         {
             // Let's make sure we don't overshoot token limits.
-            var workingprompt = new List<SingleMessage>(_prompt);
+            // Orphans are removed before any trimming, so the context budget is never spent on messages that won't be sent.
+            var workingprompt = RemoveOrphanToolResults(_prompt);
             var think = LLMEngine.Settings.DisableThinking;
             try
             {
@@ -403,6 +404,43 @@ namespace LetheAISharp
                 req.ImportFromGenerationInput(LLMEngine.Sampler);
                 return req;
             }
+        }
+
+        /// <summary>
+        /// Removes tool result messages that do not answer the assistant tool-call message right before them
+        /// (directly, or through a run of other tool results), and whose tool_call_id, when both sides have one,
+        /// is not among that message's calls.
+        /// </summary>
+        /// <remarks>
+        /// Such orphans are rejected by strict backends, and some chat templates (Gemma 4) silently skip them.
+        /// When an orphan carries images, llama.cpp has already loaded them as media files while the template
+        /// drops their markers, failing the request with a media marker / media file count mismatch.
+        /// </remarks>
+        private static List<SingleMessage> RemoveOrphanToolResults(List<SingleMessage> messages)
+        {
+            var result = new List<SingleMessage>(messages.Count);
+            // Call ids of the assistant tool-call message the current run of tool results answers (null: no such message).
+            HashSet<string>? openCalls = null;
+            var removed = 0;
+            foreach (var message in messages)
+            {
+                if (message.Role == AuthorRole.Tool)
+                {
+                    var callId = message.ToolCalls.Count > 0 ? message.ToolCalls[0].CallId : null;
+                    if (openCalls != null && (openCalls.Count == 0 || string.IsNullOrEmpty(callId) || openCalls.Contains(callId)))
+                        result.Add(message);
+                    else
+                        removed++;
+                    continue;
+                }
+                openCalls = message.Role == AuthorRole.Assistant && message.ToolCalls.Count > 0
+                    ? [.. message.ToolCalls.Select(c => c.CallId).Where(id => !string.IsNullOrEmpty(id))]
+                    : null;
+                result.Add(message);
+            }
+            if (removed > 0)
+                LLMEngine.Logger?.LogWarning("[PromptBuilder] Removed {Count} orphaned tool result message(s) from the request (no matching assistant tool call before them).", removed);
+            return result;
         }
 
         /// <summary>

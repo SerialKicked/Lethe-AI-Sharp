@@ -460,7 +460,7 @@ namespace LetheAISharp.API
         /// <summary>
         /// Builds a Newtonsoft-serializable /apply-template message from a <see cref="SingleMessage"/>,
         /// mirroring the three cases in <see cref="SingleMessage.ToChatCompletion"/> (tool result,
-        /// assistant tool-call-only, and normal text). Tool-call arguments are kept as a single-encoded
+        /// assistant tool-call, and normal text). Tool-call arguments are kept as a single-encoded
         /// JSON *string* (never a System.Text.Json JsonNode) so serialization cannot self-reference.
         /// Returns null for roles that are not sent to the template.
         /// </summary>
@@ -478,8 +478,8 @@ namespace LetheAISharp.API
                 };
             }
 
-            // Assistant tool-call-only messages (no text content)
-            if (message.Role == AuthorRole.Assistant && message.ToolCalls.Count > 0 && string.IsNullOrEmpty(message.Message))
+            // Assistant tool-call messages
+            if (message.Role == AuthorRole.Assistant && message.ToolCalls.Count > 0)
             {
                 var calls = new List<ApplyTemplateToolCall>();
                 foreach (var record in message.ToolCalls)
