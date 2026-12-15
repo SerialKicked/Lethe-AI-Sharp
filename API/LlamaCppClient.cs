@@ -356,6 +356,9 @@ namespace LetheAISharp.API
         [JsonProperty("content", NullValueHandling = NullValueHandling.Ignore)]
         public string? content { get; set; }
 
+        [JsonProperty("reasoning_content", NullValueHandling = NullValueHandling.Ignore)]
+        public string? reasoning_content { get; set; }
+
         /// <summary>
         /// Optional author name, matching the <c>name</c> field the chat endpoint sends.
         /// </summary>
@@ -600,6 +603,8 @@ namespace LetheAISharp.API
         public bool supports_parallel_tool_calls { get; set; }
 
         public bool supports_preserve_reasoning { get; set; }
+
+        public bool supports_reasoning_effort { get; set; }
 
         public bool supports_string_content { get; set; }
 

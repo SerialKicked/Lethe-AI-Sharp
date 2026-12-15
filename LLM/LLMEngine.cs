@@ -220,6 +220,14 @@ namespace LetheAISharp.LLM
         /// <summary> Set to true if the backend supports tool calls (like function calling in OpenAI) </summary>
         public static bool SupportsToolCalls => Client?.SupportsToolCalls ?? false;
 
+        /// <summary>
+        /// Set to true if the currently loaded model supports thinking / chain-of-thought.
+        /// In chat completion mode this comes from backend capabilities rather than the text-completion instruct template.
+        /// </summary>
+        public static bool SupportsThinking => CompletionAPIType == CompletionType.Chat
+            ? (Client?.SupportsThinking ?? false)
+            : Instruct.IsThinkFormat;
+
         /// <summary> Gets the type of completion API currently in use by the client. </summary>
         public static CompletionType CompletionAPIType => Client?.CompletionType ?? CompletionType.Text;
 
@@ -1090,10 +1098,10 @@ namespace LetheAISharp.LLM
                 if (!string.IsNullOrEmpty(e.Token))
                 {
                     StreamingTextProgress.Append(e.Token);
-                    // Backend signaled channels via separate fields: bypass the inline-tag parser entirely.
-                    // An error report is not model output either: it must reach the visible response even
-                    // when the parser is still inside a thinking block.
-                    if (_useSeparateFieldRouting || e.FinishReason == "error")
+                    // In chat completion mode (or once the backend has signaled channels via separate fields),
+                    // route visible content directly to the Text channel — never through the text-completion
+                    // Instruct inline-tag parser. An error report also bypasses the inline-tag parser.
+                    if (CompletionAPIType == CompletionType.Chat || _useSeparateFieldRouting || e.FinishReason == "error")
                     {
                         textStreamReceiver.FeedToChannel(InferenceChannel.Text, e.Token);
                         _currentChannel = InferenceChannel.Text;
@@ -1238,38 +1246,28 @@ namespace LetheAISharp.LLM
                     return;
                 }
 
-                // Once the backend has signaled reasoning via a separate field for this
-                // response, route any subsequent visible deltas directly to the talking
-                // channel rather than running them through the inline-tag parser — the
-                // parser state would otherwise stay in Thinking and silently absorb
-                // visible content into the thinking buffer.
-                if (_useSeparateFieldRouting && !string.IsNullOrEmpty(e.Token))
+                // In chat completion mode (or once the backend has signaled reasoning via a separate
+                // field), route visible content deltas directly to the talking channel rather than
+                // running them through the text-completion Instruct inline-tag parser.
+                if (CompletionAPIType == CompletionType.Chat || _useSeparateFieldRouting)
                 {
-                    StreamingTextProgress.Append(e.Token);
-                    textStreamReceiver.FeedToChannel(InferenceChannel.Text, e.Token);
-                    _currentChannel = InferenceChannel.Text;
-                    RaiseInferenceSegment(new InferenceSegment
+                    if (!string.IsNullOrEmpty(e.Token))
                     {
-                        Channel = InferenceChannel.Text,
-                        Text = e.Token,
-                        IsComplete = false
-                    });
+                        StreamingTextProgress.Append(e.Token);
+                        textStreamReceiver.FeedToChannel(InferenceChannel.Text, e.Token);
+                        _currentChannel = InferenceChannel.Text;
+                        RaiseInferenceSegment(new InferenceSegment
+                        {
+                            Channel = InferenceChannel.Text,
+                            Text = e.Token,
+                            IsComplete = false
+                        });
+                    }
                     return;
                 }
 
                 var token = e.Token;
-                if (CompletionAPIType == CompletionType.Chat 
-                    && StreamingTextProgress.Length == 0 
-                    && Instruct.IsThinkFormat 
-                    && !Settings.DisableThinking 
-                    && (e.Token.Replace("\n", "") != Instruct.ThinkingStart.Replace("\n", ""))
-                    && (e.Token.Length > 3 && !Instruct.ThinkingStart.StartsWith(e.Token))
-                    )
-                {
-                    StreamingTextProgress = new StringBuilder(Instruct.ThinkingStart);
-                    token = Instruct.ThinkingStart + token;
-                }
-                else if (CompletionAPIType == CompletionType.Text 
+                if (CompletionAPIType == CompletionType.Text 
                     && StreamingTextProgress.Length == 0 
                     && Settings.DisableThinking
                     && Instruct.IsThinkFormat
@@ -1312,7 +1310,7 @@ namespace LetheAISharp.LLM
             {
                 ceiling = Math.Min(Settings.ToolRoundMaxLength, MaxContextLength / 2);
             }
-            else if (Instruct.IsThinkFormat && !Settings.DisableThinking)
+            else if (SupportsThinking && !Settings.DisableThinking)
             {
                 ceiling = Math.Min(replyLimit * 2, MaxContextLength / 4);
             }
@@ -1912,7 +1910,7 @@ namespace LetheAISharp.LLM
         /// </summary>
         private static void EmitThinkPrefill(bool roleAllowsIt)
         {
-            if (roleAllowsIt && Instruct.PrefillThinking && !string.IsNullOrEmpty(Instruct.ThinkingStart) && !ToolCallsLoaded && Client?.AllowPrefill == true)
+            if (CompletionAPIType == CompletionType.Text && roleAllowsIt && Instruct.PrefillThinking && !string.IsNullOrEmpty(Instruct.ThinkingStart) && !ToolCallsLoaded && Client?.AllowPrefill == true)
             {
                 var prefill = Instruct.GetThinkPrefill();
                 if (!string.IsNullOrWhiteSpace(prefill))

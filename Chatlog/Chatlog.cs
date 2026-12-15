@@ -462,7 +462,7 @@ namespace LetheAISharp.Files
                 PeriodType.Month => ("month", "2 to 3 paragraphs", 1536),
                 _ => ("quarter", "2 to 3 paragraphs", 2048)
             };
-            if (!string.IsNullOrWhiteSpace(LLMEngine.Instruct.ThinkingStart))
+            if (LLMEngine.SupportsThinking && !LLMEngine.Settings.DisableThinking)
                 replyln += 1024;
             var availtokens = LLMEngine.MaxContextLength - replyln - 20;
 
@@ -661,7 +661,7 @@ namespace LetheAISharp.Files
             var message = new SingleMessage(
                 role, 
                 DateTime.Now,
-                msg.RemoveThinkingBlocks(LLMEngine.Instruct.ThinkingStart, LLMEngine.Instruct.ThinkingEnd), 
+                msg.RemoveThinkingBlocks(), 
                 bot.GetIdentifier(), 
                 user.GetIdentifier());
             LogMessage(message);

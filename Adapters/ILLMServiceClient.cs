@@ -98,6 +98,12 @@ namespace LetheAISharp.API
         bool SupportParallelToolCall { get; }
         bool AllowPrefill { get; }
 
+        /// <summary>
+        /// True when the loaded backend/model supports thinking / chain-of-thought reasoning.
+        /// Chat backends detect this from server capabilities rather than text-completion instruct templates.
+        /// </summary>
+        bool SupportsThinking => false;
+
         bool SelectCompletionType(CompletionType type)
         {
             if (!AvailCompletionTypes.Contains(type))

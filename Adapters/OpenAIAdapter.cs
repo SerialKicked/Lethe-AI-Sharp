@@ -34,6 +34,7 @@ namespace LetheAISharp.API
         public bool SupportsSchema => true;
         public bool SupportsToolCalls { get; private set; } = true;
         public bool SupportParallelToolCall => LLMEngine.Settings.BackendParallelToolCalls ?? false;
+        public bool SupportsThinking => true;
         public bool AllowPrefill => LLMEngine.Settings.BackendChatAllowPrefill ?? true;
 
         public OpenAIAdapter(HttpClient httpClient, HttpClient? inferenceClient = null)
@@ -179,9 +180,18 @@ namespace LetheAISharp.API
 
         public int CountMessageTokens(List<SingleMessage> messages)
         {
+            var thinkingLeft = ChatPromptBuilder.GetPreserveThinkingBudget();
             var totalstring = new StringBuilder();
-            foreach (var message in messages)
+            for (int i = messages.Count - 1; i >= 0; i--)
+            {
+                var message = messages[i];
                 totalstring.Append(message.ToTextCompletion());
+                if (thinkingLeft > 0 && message.Role == AuthorRole.Assistant && !string.IsNullOrWhiteSpace(message.ThinkBlock))
+                {
+                    totalstring.Append(message.ThinkBlock);
+                    thinkingLeft--;
+                }
+            }
             var full = totalstring.ToString();
             return string.IsNullOrEmpty(full) ? 0 : CountTokensSync(full) + (messages.Count * 8);
         }

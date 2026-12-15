@@ -407,7 +407,7 @@ namespace LetheAISharp.LLM
             promptbuilder.AddMessage(new SingleMessage(AuthorRole.System, sysprompt.ToString()));
             promptbuilder.AddMessage(new SingleMessage(AuthorRole.User, $"Using {Name}'s memories alongside their biography, edit their personal thoughts section accordingly. Write two to three short paragraphs from {Name}'s perspective, in the first person. Focus on important events, life changing experiences, and promises, that {Name} would want to keep in mind. Don't include a title."));
             var rln = SelfEditTokens;
-            if (!string.IsNullOrWhiteSpace(LLMEngine.Instruct.ThinkingStart))
+            if (LLMEngine.SupportsThinking && !LLMEngine.Settings.DisableThinking)
                 rln += 1024;
             var finalstr = string.Empty;
             try

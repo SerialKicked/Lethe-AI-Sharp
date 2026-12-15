@@ -147,6 +147,14 @@ namespace LetheAISharp.Files
         [Description("Preserve the thinking block in past messages.")]
         public bool? PreserveThinking { get; set; } = false;
 
+        /// <summary>
+        /// Maximum number of most recent assistant messages whose thinking block is included in chat completion
+        /// mode when <see cref="PreserveThinking"/> is true. Values &lt;= 0 include all past thinking blocks.
+        /// </summary>
+        [Description("Maximum number of most recent assistant messages whose thinking block is preserved in chat completion mode when PreserveThinking is enabled.\n" +
+            "Set to 0 (or negative) to preserve thinking blocks for all past messages.")]
+        public int PreserveThinkingCount { get; set; } = 0;
+
         /// <summary> 
         /// Move all RAG, WorldInfo, and Brain entries to the system prompt independantly of their respective settings. 
         /// Some models perform better with such info in the system prompt, while others prefer it in the main dialog.

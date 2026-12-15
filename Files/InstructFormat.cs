@@ -194,15 +194,15 @@ namespace LetheAISharp.Files
         /// </summary>
         internal bool InsertsGoToThinkPrefill()
         {
+            // Chat completion never injects text-completion think prefills, so inserts must stay in chat history.
+            if (LLMEngine.CompletionAPIType == CompletionType.Chat)
+                return false;
             if (!LLMEngine.Settings.RAGMoveToThinkBlock || string.IsNullOrEmpty(ThinkingStart) || !PrefillThinking)
                 return false;
             // GetThinkPrefill only returns an (optional) empty think block in that case
             if (IsThinkFormat && LLMEngine.Settings.DisableThinking)
                 return false;
             if (!(LLMEngine.Settings.BackendChatAllowPrefill ?? LLMEngine.Client?.AllowPrefill == true))
-                return false;
-            // The chat builder never prefills while tool calls are loaded
-            if (LLMEngine.CompletionAPIType == CompletionType.Chat && LLMEngine.ToolCallsLoaded)
                 return false;
             return true;
         }

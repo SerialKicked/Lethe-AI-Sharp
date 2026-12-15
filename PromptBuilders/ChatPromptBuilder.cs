@@ -38,13 +38,6 @@ namespace LetheAISharp
         public int AddMessage(SingleMessage message)
         {
             _prompt.Add(message);
-            if (_prompt.Count == 1 && message.Role == AuthorRole.System)
-            {
-                var testbuddy = message.Clone();
-                var modified = LLMEngine.Instruct.UpdateSysPromptForThinking(testbuddy);
-                if (modified)
-                    return GetTokenCount(testbuddy);
-            }
             var cost = GetTokenCount(message);
             return cost;
         }
@@ -138,25 +131,15 @@ namespace LetheAISharp
             return cost;
         }
 
-        private string GetResponseStart(BasePersona talker)
+        private static string GetResponseStart(BasePersona talker)
         {
-            var addthink = LLMEngine.Instruct.PrefillThinking;
-            var addname = (LLMEngine.NamesInPromptOverride ?? LLMEngine.Settings.AddNamesToPrompt);
-
-            if (!talker.IsUser && LLMEngine.Settings.DisableThinking && addthink && addname && LLMEngine.Instruct.IsThinkFormat)
-            {
-                var simpleres = LLMEngine.Instruct.GetThinkPrefill();
-                simpleres += talker.Name + ":";
-                return simpleres;
-            }
-            var res = string.Empty;
-            if (addname && (!LLMEngine.Instruct.IsThinkFormat || LLMEngine.Settings.DisableThinking))
-                res += talker.Name + ":";
-            if (talker.IsUser)
-                return res;
-
-            res += LLMEngine.Instruct.GetThinkPrefill();
-            return res;
+            // Chat completion mode relies on the backend's own chat template for thinking delimiters,
+            // never on text-completion Instruct thinking tags. Prefill here is solely for speaker
+            // name prefixing when names are included in the prompt on non-thinking models.
+            var addname = LLMEngine.NamesInPromptOverride ?? LLMEngine.Settings.AddNamesToPrompt;
+            if (addname && (!LLMEngine.SupportsThinking || LLMEngine.Settings.DisableThinking))
+                return talker.Name + ":";
+            return string.Empty;
         }
 
         public object PromptToQuery(AuthorRole responserole = AuthorRole.Assistant, double tempoverride = -1, int responseoverride = -1, bool? overridePrefill = null, bool forceAltRoles = false)
@@ -208,7 +191,6 @@ namespace LetheAISharp
                             !(idx < oldestKept && (m.Role == AuthorRole.Tool || (m.Role == AuthorRole.Assistant && m.ToolCalls.Count > 0))))];
                     }
                 }
-                LLMEngine.Instruct.UpdateSysPromptForThinking(workingprompt[0]);
 
                 var max = LLMEngine.MaxContextLength - (responseoverride == -1 ? LLMEngine.Settings.MaxReplyLength : responseoverride) - 15;
 
@@ -265,6 +247,20 @@ namespace LetheAISharp
         }
 
         /// <summary>
+        /// Returns how many of the newest assistant messages with a thinking block should include
+        /// <c>reasoning_content</c> in the outgoing chat request (0 when disabled, <see cref="int.MaxValue"/>
+        /// when all past thinking blocks are preserved).
+        /// </summary>
+        internal static int GetPreserveThinkingBudget()
+        {
+            if (LLMEngine.Settings.PreserveThinking != true || LLMEngine.Settings.DisableThinking)
+                return 0;
+            return LLMEngine.Settings.PreserveThinkingCount > 0
+                ? LLMEngine.Settings.PreserveThinkingCount
+                : int.MaxValue;
+        }
+
+        /// <summary>
         /// Converts <paramref name="workingprompt"/> into the final <see cref="ChatRequest"/>: message
         /// conversion, image pruning, prefill, sampler import, tool definitions and template kwargs.
         /// This is the single construction site for the outgoing request, so an exact token count taken
@@ -272,16 +268,20 @@ namespace LetheAISharp
         /// </summary>
         private ChatRequest BuildChatRequest(List<SingleMessage> workingprompt, double tempoverride, int responseoverride, bool? overridePrefill)
         {
-            // Converted newest first so only the messages whose images will actually be sent get their
-            // images loaded: once MaxImageCount messages carrying images are reached, older messages are
-            // converted without them. A message whose images all fail to load does not use up the budget.
+            // Converted newest first so only the messages whose images/thinking will actually be sent get
+            // included: once MaxImageCount (or PreserveThinkingCount) is reached, older messages are
+            // converted without them. A message whose images all fail to load (or has no ThinkBlock)
+            // does not use up the budget.
             var imagesLeft = !LLMEngine.SupportsVision ? 0 : LLMEngine.Settings.MaxImageCount > 0 ? LLMEngine.Settings.MaxImageCount : int.MaxValue;
+            var thinkingLeft = GetPreserveThinkingBudget();
             var converted = new Message[workingprompt.Count];
             for (int i = workingprompt.Count - 1; i >= 0; i--)
             {
-                var mess = workingprompt[i].ToChatCompletion(imagesLeft > 0);
+                var mess = workingprompt[i].ToChatCompletion(imagesLeft > 0, thinkingLeft > 0);
                 if (imagesLeft > 0 && mess.Content is List<Content> parts && parts.Any(c => c.Type == ContentType.ImageUrl))
                     imagesLeft--;
+                if (thinkingLeft > 0 && !string.IsNullOrEmpty(mess.ReasoningContent))
+                    thinkingLeft--;
                 converted[i] = mess;
             }
             var finalprompt = new List<Message>(converted);
@@ -337,7 +337,7 @@ namespace LetheAISharp
             }
 
             var DoFrequence = LLMEngine.Client is OpenAIAdapter;
-            var prefill = overridePrefill ?? (LLMEngine.Instruct.PrefillThinking || LLMEngine.IsGroupConversation);
+            var prefill = overridePrefill ?? (LLMEngine.IsGroupConversation || (LLMEngine.NamesInPromptOverride ?? LLMEngine.Settings.AddNamesToPrompt));
 
             if (LLMEngine.Client?.AllowPrefill == false && LLMEngine.Settings.BackendChatAllowPrefill != true)
                 prefill = false;
@@ -717,6 +717,15 @@ namespace LetheAISharp
 
             if (message.Role == AuthorRole.Assistant && message.ToolCalls.Count > 0)
                 total += TokenTools.CountTokens(message.ToolCallToString());
+
+            // When all past thinking blocks are preserved, trimming an older assistant message frees its
+            // ThinkBlock tokens too; with a finite PreserveThinkingCount, older trimmed messages carry none.
+            if (LLMEngine.Settings.PreserveThinking == true && !LLMEngine.Settings.DisableThinking
+                && LLMEngine.Settings.PreserveThinkingCount <= 0
+                && message.Role == AuthorRole.Assistant && !string.IsNullOrWhiteSpace(message.ThinkBlock))
+            {
+                total += TokenTools.CountTokens(message.ThinkBlock);
+            }
 
             // Structural per-message overhead (role headers/delimiters) the plain text count misses.
             return total + 8;

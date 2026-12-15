@@ -12,6 +12,7 @@ namespace LetheAISharp.LLM
     internal class TextStreamReceiver
     {
         private InferenceChannel currentState = InferenceChannel.Thinking;
+        private bool _usedInlineTags = false;
         private StringBuilder _streamBuffer = new();
         private StringBuilder thinkingBuffer = new();
         private StringBuilder talkingBuffer = new();
@@ -21,6 +22,7 @@ namespace LetheAISharp.LLM
 
         public InferenceChannel FeedToken(string token)
         {
+            _usedInlineTags = true;
             _streamBuffer.Append(token);
             // Handle case where there's no thinking tags at all — just flush directly to talking
             if (string.IsNullOrEmpty(LLMEngine.Instruct.ThinkingStart) || string.IsNullOrEmpty(LLMEngine.Instruct.ThinkingEnd) || LLMEngine.Settings.DisableThinking)
@@ -159,39 +161,33 @@ namespace LetheAISharp.LLM
 
         public (string ThinkContent, string TalkContent) GetCurrentBuffers()
         {
-            if (string.IsNullOrEmpty(StartThinkingToken))
-                return (string.Empty, talkingBuffer.ToString());
             var think = thinkingBuffer.ToString();
-            if (think.Length > 0)
-                think = think.Replace(StartThinkingToken, string.Empty);
-            if (think.Length > 0)
-                think = think.Replace(EndThinkingToken, string.Empty);
-
             var talk = talkingBuffer.ToString();
-            if (talk.Length > 0)
-                talk = talk.Replace(StartThinkingToken, string.Empty);
-            if (talk.Length > 0)
-                talk = talk.Replace(EndThinkingToken, string.Empty);
+            if (!_usedInlineTags)
+                return (think, talk);
+
+            var startTag = StartThinkingToken;
+            var endTag = EndThinkingToken;
+            if (!string.IsNullOrEmpty(startTag))
+            {
+                if (think.Length > 0)
+                    think = think.Replace(startTag, string.Empty);
+                if (talk.Length > 0)
+                    talk = talk.Replace(startTag, string.Empty);
+            }
+            if (!string.IsNullOrEmpty(endTag))
+            {
+                if (think.Length > 0)
+                    think = think.Replace(endTag, string.Empty);
+                if (talk.Length > 0)
+                    talk = talk.Replace(endTag, string.Empty);
+            }
             return (think, talk);
         }
 
         public string GetFormattedText()
         {
-            if (string.IsNullOrEmpty(StartThinkingToken))
-                return talkingBuffer.ToString();
-
-            var think = thinkingBuffer.ToString();
-            if (think.Length > 0)
-                think = think.Replace(StartThinkingToken, string.Empty);
-            if (think.Length > 0)
-                think = think.Replace(EndThinkingToken, string.Empty);
-
-            var talk = talkingBuffer.ToString();
-            if (talk.Length > 0)
-                talk = talk.Replace(StartThinkingToken, string.Empty);
-            if (talk.Length > 0)
-                talk = talk.Replace(EndThinkingToken, string.Empty);
-
+            var (think, talk) = GetCurrentBuffers();
             if (string.IsNullOrEmpty(think) || string.IsNullOrEmpty(StartThinkingToken) || string.IsNullOrEmpty(EndThinkingToken))
                 return talk;
             return $"{LLMEngine.Instruct.ThinkingStart}{think}{LLMEngine.Instruct.ThinkingEnd}{talk}";
@@ -203,6 +199,7 @@ namespace LetheAISharp.LLM
             thinkingBuffer.Clear();
             talkingBuffer.Clear();
             currentState = InferenceChannel.Thinking;
+            _usedInlineTags = false;
         }
     }
 }

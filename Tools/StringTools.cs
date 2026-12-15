@@ -161,6 +161,8 @@ namespace LetheAISharp
 
         public static string StripThinkTags(this string query)
         {
+            if (LLMEngine.CompletionAPIType == CompletionType.Chat)
+                return query;
             var workstring = query;
             if (!string.IsNullOrEmpty(LLMEngine.Instruct.ThinkingStart))
             {
@@ -321,7 +323,8 @@ namespace LetheAISharp
                 }
             }
 
-            if (LLMEngine.Instruct.IsThinkFormat && (LLMEngine.NamesInPromptOverride ?? LLMEngine.Settings.AddNamesToPrompt) && workstring.Contains(LLMEngine.Instruct.ThinkingEnd))
+            var useTextThinkTags = LLMEngine.CompletionAPIType == CompletionType.Text && LLMEngine.Instruct.IsThinkFormat;
+            if (useTextThinkTags && (LLMEngine.NamesInPromptOverride ?? LLMEngine.Settings.AddNamesToPrompt) && workstring.Contains(LLMEngine.Instruct.ThinkingEnd))
             {
                 var startid = workstring.IndexOf(LLMEngine.Instruct.ThinkingEnd) + LLMEngine.Instruct.ThinkingEnd.Length + LLMEngine.NewLine.Length;
                 if (startid + 5 < workstring.Length)
@@ -339,10 +342,11 @@ namespace LetheAISharp
             }
 
             // If the text starts with * and has less than 4 words before the next *, remove the asterisks and what's in between
-            if (fix.RemoveStartingSlop && (!streamed || !LLMEngine.Instruct.IsThinkFormat) && workstring.Length > 8)
+            if (fix.RemoveStartingSlop && (!streamed || !useTextThinkTags) && workstring.Length > 8)
             {
-                // start of check after ThinkingEnd tag is exists
-                var startid = !LLMEngine.Instruct.IsThinkFormat ? 0 : workstring.IndexOf(LLMEngine.Instruct.ThinkingEnd) + LLMEngine.Instruct.ThinkingEnd.Length + LLMEngine.NewLine.Length;
+                // start of check after ThinkingEnd tag if it exists
+                var thinkEndIdx = useTextThinkTags ? workstring.IndexOf(LLMEngine.Instruct.ThinkingEnd) : -1;
+                var startid = thinkEndIdx >= 0 ? thinkEndIdx + LLMEngine.Instruct.ThinkingEnd.Length + LLMEngine.NewLine.Length : 0;
                 // save what's before in a variable and work with the rest
                 if (startid + 5 < workstring.Length)
                 {
@@ -479,7 +483,7 @@ namespace LetheAISharp
         public static string RemoveThinkingBlocks(this string text, string thinkstart, string thinkend)
         {
             var workstring = text;
-            if (!string.IsNullOrWhiteSpace(thinkstart) && workstring.Contains(thinkend))
+            if (!string.IsNullOrWhiteSpace(thinkstart) && !string.IsNullOrWhiteSpace(thinkend) && workstring.Contains(thinkend))
             {
                 // remove everything before the thinking end tag (included)
                 var idx = workstring.LastIndexOf(thinkend);
@@ -501,7 +505,10 @@ namespace LetheAISharp
             return text;
         }
 
-        public static string RemoveThinkingBlocks(this string text) => RemoveThinkingBlocks(text, LLMEngine.Instruct.ThinkingStart, LLMEngine.Instruct.ThinkingEnd);
+        public static string RemoveThinkingBlocks(this string text) =>
+            LLMEngine.CompletionAPIType == CompletionType.Chat
+                ? text
+                : RemoveThinkingBlocks(text, LLMEngine.Instruct.ThinkingStart, LLMEngine.Instruct.ThinkingEnd);
 
         /// <summary>
         /// Tries to fix missing asterisks in the text

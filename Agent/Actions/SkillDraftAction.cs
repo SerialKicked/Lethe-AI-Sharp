@@ -50,7 +50,7 @@ namespace LetheAISharp.Agent.Actions
             if (LLMEngine.LLMBusy)
                 return new SkillDraftResult { Error = "The LLM is busy, try again when it has finished generating." };
 
-            var thinkingExtra = string.IsNullOrWhiteSpace(LLMEngine.Instruct.ThinkingStart) ? 0 : 1024;
+            var thinkingExtra = (LLMEngine.SupportsThinking && !LLMEngine.Settings.DisableThinking) ? 1024 : 0;
             var replyln = 3072 + thinkingExtra;
             LLMEngine.NamesInPromptOverride = false;
             try

@@ -252,7 +252,7 @@ namespace LetheAISharp.Files
                 return string.Empty;
             LLMEngine.NamesInPromptOverride = false;
             var replyln = 350;
-            if (!string.IsNullOrWhiteSpace(LLMEngine.Instruct.ThinkingStart))
+            if (LLMEngine.SupportsThinking && !LLMEngine.Settings.DisableThinking)
                 replyln += 1024;
             var promptBuilder = LLMEngine.GetPromptBuilder();
             var msgtxt = "You are an automated system designed to give titles to summaries." + LLMEngine.NewLine +
@@ -293,7 +293,7 @@ namespace LetheAISharp.Files
                 return string.Empty;
             LLMEngine.NamesInPromptOverride = false;
             var replyln = responseLen;
-            if (!string.IsNullOrWhiteSpace(LLMEngine.Instruct.ThinkingStart))
+            if (LLMEngine.SupportsThinking && !LLMEngine.Settings.DisableThinking)
                 replyln += 1024;
             var availtokens = LLMEngine.MaxContextLength - replyln - 20;
 

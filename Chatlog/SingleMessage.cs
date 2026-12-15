@@ -148,9 +148,17 @@ namespace LetheAISharp.Files
         /// When false, attached images are left out entirely (they are not even loaded), as if the
         /// message had none. Used by the prompt builder to honor <see cref="LLMSettings.MaxImageCount"/>.
         /// </param>
-        internal Message ToChatCompletion(bool includeImages = true)
+        /// <param name="includeThinking">
+        /// When true and this is an assistant message with a non-empty <see cref="ThinkBlock"/>,
+        /// attaches it as <see cref="Message.ReasoningContent"/>. Used by the prompt builder to honor
+        /// <see cref="LLMSettings.PreserveThinking"/> and <see cref="LLMSettings.PreserveThinkingCount"/>.
+        /// </param>
+        internal Message ToChatCompletion(bool includeImages = true, bool includeThinking = false)
         {
             var withImages = includeImages && LLMEngine.SupportsVision && ImagePaths.Count > 0;
+            var reasoning = includeThinking && Role == AuthorRole.Assistant && !string.IsNullOrWhiteSpace(ThinkBlock)
+                ? ThinkBlock
+                : null;
 
 
             // Tool result messages: skip all name logic
@@ -191,7 +199,10 @@ namespace LetheAISharp.Files
                 var calls = new List<ToolCall>();
                 foreach (var toolCallRecord in ToolCalls)
                     calls.Add(toolCallRecord.ToToolcall());
-                return new Message(OpenAI.Role.Assistant, calls, Message);
+                var toolCallMsg = new Message(OpenAI.Role.Assistant, calls, Message);
+                if (reasoning is not null)
+                    toolCallMsg.ReasoningContent = reasoning;
+                return toolCallMsg;
             }
 
             var realprompt = Message;
@@ -219,7 +230,12 @@ namespace LetheAISharp.Files
             }
 
             if (!withImages)
-                return new Message(TokenTools.InternalRoleToChatRole(Role), Bot.ReplaceMacros(realprompt, User), selname);
+            {
+                var textMsg = new Message(TokenTools.InternalRoleToChatRole(Role), Bot.ReplaceMacros(realprompt, User), selname);
+                if (reasoning is not null)
+                    textMsg.ReasoningContent = reasoning;
+                return textMsg;
+            }
 
             var content = new List<Content>();
             foreach (var ImagePath in ImagePaths.Distinct())
@@ -237,7 +253,10 @@ namespace LetheAISharp.Files
             }
             content.Add(Bot.ReplaceMacros(realprompt, User));
 
-            return new Message(TokenTools.InternalRoleToChatRole(Role), content);
+            var imgMsg = new Message(TokenTools.InternalRoleToChatRole(Role), content);
+            if (reasoning is not null)
+                imgMsg.ReasoningContent = reasoning;
+            return imgMsg;
         }
     }
 }

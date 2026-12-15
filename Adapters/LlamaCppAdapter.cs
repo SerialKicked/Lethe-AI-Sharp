@@ -35,6 +35,7 @@ namespace LetheAISharp.API
         public bool SupportsSchema { get; private set; } = true;
         public bool SupportsToolCalls { get; private set; } = true;
         public bool SupportParallelToolCall { get; private set; } = false;
+        public bool SupportsThinking { get; private set; } = false;
         public bool AllowPrefill { get; private set; } = LLMEngine.Settings.BackendChatAllowPrefill ?? false;
 
         public LlamaCppAdapter(HttpClient httpClient, HttpClient? inferenceClient = null)
@@ -104,14 +105,25 @@ namespace LetheAISharp.API
                 SupportsVision = res.modalities.vision;
                 SupportsToolCalls = res.chat_template_caps.supports_tool_calls;
                 SupportParallelToolCall = res.chat_template_caps.supports_parallel_tool_calls;
-                var isthink = res.chat_template.Contains("enable_think") || res.chat_template.Contains("<think>", StringComparison.InvariantCultureIgnoreCase) || res.chat_template.Contains("[THINK]", StringComparison.InvariantCultureIgnoreCase);
+                var isthink = res.chat_template_caps.supports_preserve_reasoning
+                    || res.chat_template_caps.supports_reasoning_effort
+                    || res.chat_template.Contains("enable_think", StringComparison.InvariantCultureIgnoreCase)
+                    || res.chat_template.Contains("reasoning_content", StringComparison.InvariantCultureIgnoreCase)
+                    || res.chat_template.Contains("reasoning_strength", StringComparison.InvariantCultureIgnoreCase)
+                    || res.chat_template.Contains("<think>", StringComparison.InvariantCultureIgnoreCase)
+                    || res.chat_template.Contains("[THINK]", StringComparison.InvariantCultureIgnoreCase)
+                    || res.chat_template.Contains("<|thought|>", StringComparison.InvariantCultureIgnoreCase)
+                    || res.chat_template.Contains("<|channel|>", StringComparison.InvariantCultureIgnoreCase);
+                SupportsThinking = isthink;
                 AllowPrefill = LLMEngine.Settings.BackendChatAllowPrefill ?? !isthink;
 
                 LLMEngine.Logger?.LogInformation(
-                    "[LlamaCpp] Chat template caps: tools={Tools}, tool_calls={ToolCalls}, parallel_tool_calls={Parallel}, system_role={System}, object_arguments={ObjectArgs}, typed_content={Typed}",
+                    "[LlamaCpp] Chat template caps: tools={Tools}, tool_calls={ToolCalls}, parallel_tool_calls={Parallel}, system_role={System}, object_arguments={ObjectArgs}, typed_content={Typed}, preserve_reasoning={PreserveReasoning}, reasoning_effort={ReasoningEffort}, thinking={Thinking}",
                     res.chat_template_caps.supports_tools, res.chat_template_caps.supports_tool_calls,
                     res.chat_template_caps.supports_parallel_tool_calls, res.chat_template_caps.supports_system_role,
-                    res.chat_template_caps.supports_object_arguments, res.chat_template_caps.supports_typed_content);
+                    res.chat_template_caps.supports_object_arguments, res.chat_template_caps.supports_typed_content,
+                    res.chat_template_caps.supports_preserve_reasoning, res.chat_template_caps.supports_reasoning_effort,
+                    isthink);
 
                 if (res.chat_template_caps.supports_tool_calls && !res.chat_template_caps.supports_object_arguments)
                 {
@@ -131,6 +143,7 @@ namespace LetheAISharp.API
                 SupportsVision = false;
                 SupportParallelToolCall = false;
                 SupportsToolCalls = false;
+                SupportsThinking = false;
                 AllowPrefill = true;
             }
 
@@ -323,10 +336,18 @@ namespace LetheAISharp.API
             {
                 try
                 {
-                    var chatMessages = new List<ApplyTemplateMessage>();
-                    foreach (var message in messages)
+                    var thinkingLeft = ChatPromptBuilder.GetPreserveThinkingBudget();
+                    var builtArray = new ApplyTemplateMessage?[messages.Count];
+                    for (int i = messages.Count - 1; i >= 0; i--)
                     {
-                        var built = BuildTemplateMessage(message);
+                        var built = BuildTemplateMessage(messages[i], thinkingLeft > 0);
+                        if (thinkingLeft > 0 && !string.IsNullOrEmpty(built?.reasoning_content))
+                            thinkingLeft--;
+                        builtArray[i] = built;
+                    }
+                    var chatMessages = new List<ApplyTemplateMessage>(messages.Count);
+                    foreach (var built in builtArray)
+                    {
                         if (built is not null)
                             chatMessages.Add(built);
                     }
@@ -464,8 +485,12 @@ namespace LetheAISharp.API
         /// JSON *string* (never a System.Text.Json JsonNode) so serialization cannot self-reference.
         /// Returns null for roles that are not sent to the template.
         /// </summary>
-        private static ApplyTemplateMessage? BuildTemplateMessage(SingleMessage message)
+        private static ApplyTemplateMessage? BuildTemplateMessage(SingleMessage message, bool includeThinking = false)
         {
+            var reasoning = includeThinking && message.Role == AuthorRole.Assistant && !string.IsNullOrWhiteSpace(message.ThinkBlock)
+                ? message.ThinkBlock
+                : null;
+
             // Tool result messages
             if (message.Role == AuthorRole.Tool && message.ToolCalls.Count > 0)
             {
@@ -501,6 +526,7 @@ namespace LetheAISharp.API
                     role = "assistant",
                     // OpenAI schema requires content (may be null) alongside tool_calls.
                     content = string.IsNullOrEmpty(message.Message) ? null : message.Message,
+                    reasoning_content = reasoning,
                     tool_calls = calls
                 };
             }
@@ -521,6 +547,7 @@ namespace LetheAISharp.API
             {
                 role = role,
                 content = message.ToChatContentText() ?? string.Empty,
+                reasoning_content = reasoning,
                 name = message.ToChatContentName()
             };
         }
