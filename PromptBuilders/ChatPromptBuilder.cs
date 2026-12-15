@@ -240,9 +240,16 @@ namespace LetheAISharp
                 { "enable_thinking", !LLMEngine.Settings.DisableThinking }
             };
             if (!LLMEngine.Settings.DisableThinking && !string.IsNullOrWhiteSpace(LLMEngine.Settings.ReasoningEffort))
+            {
                 kwargs["reasoning_effort"] = LLMEngine.Settings.ReasoningEffort.Trim();
-            if (LLMEngine.Settings.PreserveThinking is not null)
+                kwargs["reasoning_strength"] = LLMEngine.Settings.ReasoningEffort.Trim();
+
+            }
+            if (LLMEngine.Settings.PreserveThinking is not null && LLMEngine.Client?.SupportPreserveReasoning == true)
+            {
                 kwargs["preserve_thinking"] = LLMEngine.Settings.PreserveThinking;
+                kwargs["preserve_reasoning"] = LLMEngine.Settings.PreserveThinking;
+            }
             return kwargs;
         }
 
@@ -253,7 +260,7 @@ namespace LetheAISharp
         /// </summary>
         internal static int GetPreserveThinkingBudget()
         {
-            if (LLMEngine.Settings.PreserveThinking != true || LLMEngine.Settings.DisableThinking)
+            if (LLMEngine.Settings.PreserveThinking != true || LLMEngine.Settings.DisableThinking || LLMEngine.Client?.SupportPreserveReasoning == false)
                 return 0;
             return LLMEngine.Settings.PreserveThinkingCount > 0
                 ? LLMEngine.Settings.PreserveThinkingCount
@@ -720,7 +727,7 @@ namespace LetheAISharp
 
             // When all past thinking blocks are preserved, trimming an older assistant message frees its
             // ThinkBlock tokens too; with a finite PreserveThinkingCount, older trimmed messages carry none.
-            if (LLMEngine.Settings.PreserveThinking == true && !LLMEngine.Settings.DisableThinking
+            if (LLMEngine.Settings.PreserveThinking == true && !LLMEngine.Settings.DisableThinking && LLMEngine.Client?.SupportPreserveReasoning == true
                 && LLMEngine.Settings.PreserveThinkingCount <= 0
                 && message.Role == AuthorRole.Assistant && !string.IsNullOrWhiteSpace(message.ThinkBlock))
             {

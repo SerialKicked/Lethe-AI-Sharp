@@ -36,6 +36,7 @@ namespace LetheAISharp.API
         public bool SupportsToolCalls { get; private set; } = true;
         public bool SupportParallelToolCall { get; private set; } = false;
         public bool SupportsThinking { get; private set; } = false;
+        public bool SupportPreserveReasoning { get; private set; } = false;
         public bool AllowPrefill { get; private set; } = LLMEngine.Settings.BackendChatAllowPrefill ?? false;
 
         public LlamaCppAdapter(HttpClient httpClient, HttpClient? inferenceClient = null)
@@ -104,6 +105,7 @@ namespace LetheAISharp.API
             {
                 SupportsVision = res.modalities.vision;
                 SupportsToolCalls = res.chat_template_caps.supports_tool_calls;
+                SupportPreserveReasoning = res.chat_template_caps.supports_preserve_reasoning;
                 SupportParallelToolCall = res.chat_template_caps.supports_parallel_tool_calls;
                 var isthink = res.chat_template_caps.supports_preserve_reasoning
                     || res.chat_template_caps.supports_reasoning_effort

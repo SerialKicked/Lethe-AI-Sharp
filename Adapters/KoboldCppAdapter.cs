@@ -264,6 +264,7 @@ namespace LetheAISharp.API
         public bool SupportsSchema { get; private set; } = true;
         public bool SupportsToolCalls { get; private set; } = false;
         public bool SupportParallelToolCall => false;
+        public bool SupportPreserveReasoning => false;
         public bool AllowPrefill => true;
     }
 }

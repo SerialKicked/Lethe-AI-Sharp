@@ -35,6 +35,8 @@ namespace LetheAISharp.API
         public bool SupportsToolCalls { get; private set; } = true;
         public bool SupportParallelToolCall => LLMEngine.Settings.BackendParallelToolCalls ?? false;
         public bool SupportsThinking => true;
+        public bool SupportPreserveReasoning => true;
+
         public bool AllowPrefill => LLMEngine.Settings.BackendChatAllowPrefill ?? true;
 
         public OpenAIAdapter(HttpClient httpClient, HttpClient? inferenceClient = null)

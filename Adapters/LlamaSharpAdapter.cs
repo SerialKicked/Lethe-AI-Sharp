@@ -48,6 +48,7 @@ namespace LetheAISharp.API
         public bool SupportsSchema => true;
         public bool SupportParallelToolCall => false;
         public bool AllowPrefill => true;
+        public bool SupportPreserveReasoning => false;
 
         public event EventHandler<LLMTokenStreamingEventArgs>? TokenReceived;
 

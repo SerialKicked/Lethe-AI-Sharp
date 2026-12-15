@@ -97,6 +97,8 @@ namespace LetheAISharp.API
         bool SupportsToolCalls { get; }
         bool SupportParallelToolCall { get; }
         bool AllowPrefill { get; }
+        public bool SupportPreserveReasoning { get; }
+
 
         /// <summary>
         /// True when the loaded backend/model supports thinking / chain-of-thought reasoning.
