@@ -22,6 +22,7 @@ namespace LetheAISharp.Agent.Plugins
     {
         public string Id => "ResearchTask";
         public string Ability => "Do research on the web";
+        public string Description => "This task analyzes unfamiliar topics from a persona's session history and executes web searches to gather and merge relevant information. It works on archived sessions only and works well in tandem with ActiveResearchTask.";
 
         public async Task<bool> Observe(BasePersona owner, AgentTaskSetting cfg, CancellationToken ct)
         {

@@ -385,7 +385,7 @@ namespace LetheAISharp.API
                                 cumulativeDelta += delta.Content;
                                 RaiseOnStreamingResponse(new OpenTokenResponse
                                 {
-                                    Token = delta.Content,
+                                    Token = delta?.Content ?? string.Empty,
                                     FinishReason = finishReason,
                                     ToolCallRecords = toolRecords
                                 });
@@ -405,7 +405,7 @@ namespace LetheAISharp.API
 
                             // Same as below: records delivered with an intermediate "tool_calls" event are logged by the engine already.
                             if (finishReason == "tool_calls" && toolRecords != null)
-                                toolCallRecords.Clear();
+                                toolCallRecords?.Clear();
 
                             if (hasFinishReason && (finishReason == "stop" || finishReason == "length"))
                                 break;

@@ -57,6 +57,9 @@ namespace LetheAISharp.Examples
 
         // Short human-readable description shown in ability lists.
         public string Ability => "Send periodic greetings";
+        
+        // Detailed description of the task's behavior.
+        public string Description => "Example background task that greets the persona every 30 minutes.";
 
         /// <summary>
         /// Called on every agent tick. Return true to trigger Execute().

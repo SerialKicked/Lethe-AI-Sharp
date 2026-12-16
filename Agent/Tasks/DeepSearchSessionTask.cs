@@ -14,6 +14,7 @@ namespace LetheAISharp.Agent.Plugins
     {
         public string Id => "DeepSearchSessionTask";
         public string Ability => "Perform iterative deep web research about previous chat session.";
+        public string Description => "[WIP - Don't use] Optional task wrapper around the iterative deep research engine. This can coexist with the current ResearchTask.";
 
         public async Task<bool> Observe(BasePersona owner, AgentTaskSetting cfg, CancellationToken ct)
         {

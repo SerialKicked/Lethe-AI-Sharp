@@ -6,6 +6,7 @@ using LetheAISharp.Moods;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
@@ -34,6 +35,8 @@ namespace LetheAISharp.Agent
         private DateTime _lastuseractivity = DateTime.Now;
         private bool _running;
         private Task? _loop;
+        private readonly object _configLock = new();
+        private static readonly ConcurrentDictionary<string, AgentRuntime> _activeRuntimes = [];
         private static readonly List<IAgentTask> _plugins = [];
         private static readonly Dictionary<string, Func<IAgentTask>> _pluginRegistry = [];
         private static readonly Dictionary<string, object> _actions = [];
@@ -138,8 +141,12 @@ namespace LetheAISharp.Agent
                 // Run through all plugins
                 foreach (var plugin in _plugins)
                 {
-                    if (!Config.PluginSettings.TryGetValue(plugin.Id, out var setting))
-                        continue;
+                    AgentTaskSetting? setting;
+                    lock (_configLock)
+                    {
+                        if (!Config.PluginSettings.TryGetValue(plugin.Id, out setting))
+                            continue;
+                    }
                     try
                     {
                         var shouldrun = await plugin.Observe(Owner, setting, _cts.Token).ConfigureAwait(false);
@@ -184,6 +191,8 @@ namespace LetheAISharp.Agent
                 throw new InvalidOperationException("Agent mode is already running. This is most likely caused by switching to a new active persona without closing the previous one properly.");
             LoadSettings();
             LoadPlugins();
+            if (!string.IsNullOrEmpty(Owner.UniqueName))
+                _activeRuntimes[Owner.UniqueName] = this;
             if (_cts == null || _cts.IsCancellationRequested)
                 _cts = new CancellationTokenSource();
             _loop = Task.Run(MainLoop);
@@ -217,6 +226,8 @@ namespace LetheAISharp.Agent
             }
             finally
             {
+                if (!string.IsNullOrEmpty(Owner.UniqueName))
+                    _activeRuntimes.TryRemove(new KeyValuePair<string, AgentRuntime>(Owner.UniqueName, this));
                 _cts?.Dispose();
                 _cts = null;
                 _loop = null;
@@ -229,44 +240,145 @@ namespace LetheAISharp.Agent
 
         #region *** Settings ***
 
+        private static string GetConfigPath(string uniqueName)
+        {
+            var selpath = LLMEngine.Settings.DataPath;
+            if (!selpath.EndsWith('/') && !selpath.EndsWith('\\'))
+                selpath += Path.DirectorySeparatorChar;
+            return selpath + uniqueName + ".agent";
+        }
+
+        /// <summary>
+        /// Loads the persisted <see cref="AgentConfig"/> for the persona identified by <paramref name="uniqueName"/>.
+        /// Returns an empty configuration when no <c>.agent</c> file exists yet.
+        /// </summary>
+        public static AgentConfig LoadConfig(string uniqueName)
+        {
+            if (string.IsNullOrWhiteSpace(uniqueName))
+                return new AgentConfig();
+            var filepath = GetConfigPath(uniqueName);
+            if (!File.Exists(filepath))
+                return new AgentConfig();
+            try
+            {
+                var content = File.ReadAllText(filepath);
+                return JsonConvert.DeserializeObject<AgentConfig>(content) ?? new AgentConfig();
+            }
+            catch (Exception ex)
+            {
+                LLMEngine.Logger?.LogError(ex, "Failed to load agent config for {UniqueName}: {ex}", uniqueName, ex.Message);
+                return new AgentConfig();
+            }
+        }
+
+        /// <summary>
+        /// Persists the <see cref="AgentConfig"/> for the persona identified by <paramref name="uniqueName"/> atomically.
+        /// </summary>
+        public static void SaveConfig(string uniqueName, AgentConfig config)
+        {
+            if (string.IsNullOrWhiteSpace(uniqueName))
+                return;
+            ArgumentNullException.ThrowIfNull(config);
+            var filepath = GetConfigPath(uniqueName);
+            var content = JsonConvert.SerializeObject(config, new JsonSerializerSettings { Formatting = Formatting.Indented });
+            var dir = Path.GetDirectoryName(filepath);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                Directory.CreateDirectory(dir);
+            FileTools.WriteAllTextAtomic(filepath, content);
+        }
+
+        /// <summary>
+        /// Returns a detached copy of the current settings for a specific task in this runtime,
+        /// or <see langword="null"/> when no settings are stored for that task yet.
+        /// </summary>
+        public AgentTaskSetting? GetTaskSetting(string taskId)
+        {
+            if (string.IsNullOrWhiteSpace(taskId))
+                return null;
+            lock (_configLock)
+            {
+                return Config.PluginSettings.TryGetValue(taskId, out var setting) ? setting.Clone() : null;
+            }
+        }
+
+        /// <summary>
+        /// Updates the live settings for a specific task in this runtime and persists the <c>.agent</c> file atomically.
+        /// </summary>
+        public void SetTaskSetting(string taskId, AgentTaskSetting setting)
+        {
+            if (string.IsNullOrWhiteSpace(taskId))
+                throw new ArgumentException("Task ID cannot be null or empty.", nameof(taskId));
+            ArgumentNullException.ThrowIfNull(setting);
+
+            lock (_configLock)
+            {
+                var copy = setting.Clone();
+                copy.PluginId = taskId;
+                Config.PluginSettings[taskId] = copy;
+                SaveConfig(Owner.UniqueName, Config);
+            }
+        }
+
+        /// <summary>
+        /// Gets a detached copy of the stored settings for a specific task on a persona, checking any active
+        /// <see cref="AgentRuntime"/> first and falling back to the persisted <c>.agent</c> file.
+        /// Returns <see langword="null"/> when no settings are stored for that task yet.
+        /// </summary>
+        public static AgentTaskSetting? LoadTaskSetting(string uniqueName, string taskId)
+        {
+            if (string.IsNullOrWhiteSpace(uniqueName) || string.IsNullOrWhiteSpace(taskId))
+                return null;
+
+            if (_activeRuntimes.TryGetValue(uniqueName, out var runtime))
+                return runtime.GetTaskSetting(taskId);
+
+            var config = LoadConfig(uniqueName);
+            return config.PluginSettings.TryGetValue(taskId, out var setting) ? setting.Clone() : null;
+        }
+
+        /// <summary>
+        /// Persists updated settings for a specific task on a persona, also updating any live
+        /// <see cref="AgentRuntime"/> currently running for that persona.
+        /// </summary>
+        public static void SaveTaskSetting(string uniqueName, string taskId, AgentTaskSetting setting)
+        {
+            if (string.IsNullOrWhiteSpace(uniqueName))
+                throw new ArgumentException("Persona unique name cannot be null or empty.", nameof(uniqueName));
+            if (string.IsNullOrWhiteSpace(taskId))
+                throw new ArgumentException("Task ID cannot be null or empty.", nameof(taskId));
+            ArgumentNullException.ThrowIfNull(setting);
+
+            if (_activeRuntimes.TryGetValue(uniqueName, out var runtime))
+            {
+                runtime.SetTaskSetting(taskId, setting);
+                return;
+            }
+
+            var config = LoadConfig(uniqueName);
+            var copy = setting.Clone();
+            copy.PluginId = taskId;
+            config.PluginSettings[taskId] = copy;
+            SaveConfig(uniqueName, config);
+        }
+
         private void SaveSettings()
         {
             if (string.IsNullOrEmpty(Owner.UniqueName))
                 return;
-            // if path doesn't have a trailing slash, add one
-            var selpath = LLMEngine.Settings.DataPath;
-            if (!selpath.EndsWith('/') && !selpath.EndsWith('\\'))
-                selpath += Path.DirectorySeparatorChar;
-
-            var content = JsonConvert.SerializeObject(Config, new JsonSerializerSettings { Formatting = Formatting.Indented });
-            // create directory if it doesn't exist
-            var dir = Path.GetDirectoryName(selpath);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                Directory.CreateDirectory(dir);
-            FileTools.WriteAllTextAtomic(selpath + Owner.UniqueName + ".agent", content);
+            lock (_configLock)
+            {
+                SaveConfig(Owner.UniqueName, Config);
+            }
         }
 
         private void LoadSettings()
         {
             if (string.IsNullOrEmpty(Owner.UniqueName))
                 return;
-            // if path doesn't have a trailing slash, add one
-            var selpath = LLMEngine.Settings.DataPath;
-            if (!selpath.EndsWith('/') && !selpath.EndsWith('\\'))
-                selpath += Path.DirectorySeparatorChar;
-            var filepath = selpath + Owner.UniqueName + ".agent";
-            if (!File.Exists(filepath))
-                return;
-            try
+            var cfg = LoadConfig(Owner.UniqueName);
+            lock (_configLock)
             {
-                var content = File.ReadAllText(filepath);
-                var cfg = JsonConvert.DeserializeObject<AgentConfig>(content);
-                if (cfg != null)
-                    Config = cfg;
-            }
-            catch (Exception ex)
-            {
-                LLMEngine.Logger?.LogError(ex, "Failed to load agent config for {UniqueName}: {ex}", Owner.UniqueName, ex.Message);
+                Config = cfg;
             }
         }
 
@@ -274,6 +386,36 @@ namespace LetheAISharp.Agent
 
 
         #region *** Plugin Management ***
+
+        /// <summary>
+        /// Creates an instance of a registered agent task plugin by identifier, regardless of whether it is enabled on a persona.
+        /// </summary>
+        /// <param name="id">The unique identifier of the task plugin.</param>
+        /// <returns>An instance of the task plugin, or <see langword="null"/> when no plugin with that identifier is registered.</returns>
+        public static IAgentTask? GetRegisteredPlugin(string id)
+        {
+            if (string.IsNullOrWhiteSpace(id))
+                return null;
+
+            if (_pluginRegistry.TryGetValue(id, out var factory))
+            {
+                try
+                {
+                    return factory();
+                }
+                catch
+                {
+                    // If factory fails, fall through to hardcoded plugins
+                }
+            }
+
+            return id switch
+            {
+                "ResearchTask" => new ResearchTask(),
+                "ActiveResearchTask" => new ActiveResearchTask(),
+                _ => null
+            };
+        }
 
         /// <summary>
         /// Loads and initializes plugins based on the distinct agent task identifiers.
@@ -284,39 +426,21 @@ namespace LetheAISharp.Agent
 
             foreach (var id in Owner.AgentTasks.Distinct())
             {
-                // First try to load from plugin registry
-                if (_pluginRegistry.TryGetValue(id, out var factory))
-                {
-                    try
-                    {
-                        var plugin = factory();
-                        _plugins.Add(plugin);
-                        continue;
-                    }
-                    catch
-                    {
-                        // If factory fails, fall through to hardcoded plugins
-                    }
-                }
-
-                // Fall back to hardcoded plugins for backward compatibility
-                switch (id)
-                {
-                    case "ResearchTask":
-                        _plugins.Add(new ResearchTask());
-                        break;
-                    case "ActiveResearchTask":
-                        _plugins.Add(new ActiveResearchTask());
-                        break;
-
-                }
+                var plugin = GetRegisteredPlugin(id);
+                if (plugin != null)
+                    _plugins.Add(plugin);
             }
             // Now that everything is loaded check the config, and initialize new configs if needed
-            foreach (var plugin in _plugins)
+            lock (_configLock)
             {
-                if (!Config.PluginSettings.ContainsKey(plugin.Id))
+                foreach (var plugin in _plugins)
                 {
-                    Config.PluginSettings[plugin.Id] = plugin.GetDefaultSettings();
+                    if (!Config.PluginSettings.ContainsKey(plugin.Id))
+                    {
+                        var defaults = plugin.GetDefaultSettings();
+                        defaults.PluginId = plugin.Id;
+                        Config.PluginSettings[plugin.Id] = defaults;
+                    }
                 }
             }
         }

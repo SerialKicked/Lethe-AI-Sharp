@@ -21,6 +21,7 @@ namespace LetheAISharp.Agent.Plugins
     {
         public string Id => "ActiveResearchTask";
         public string Ability => "Do research on the web";
+        public string Description => "This task monitors the ongoing chat session and performs web searches on unfamiliar topics, storing the results in the persona's memory for contextual retrieval.";
 
         public async Task<bool> Observe(BasePersona owner, AgentTaskSetting cfg, CancellationToken ct)
         {

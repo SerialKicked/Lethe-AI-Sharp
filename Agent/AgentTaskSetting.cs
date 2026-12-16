@@ -28,5 +28,14 @@ namespace LetheAISharp.Agent
         {
             Settings[key] = value is null ? JValue.CreateNull() : JToken.FromObject(value!);
         }
+
+        /// <summary>Creates a deep detached copy of this task setting.</summary>
+        public AgentTaskSetting Clone()
+        {
+            var copy = new AgentTaskSetting { PluginId = PluginId };
+            foreach (var kvp in Settings)
+                copy.Settings[kvp.Key] = kvp.Value?.DeepClone() ?? JValue.CreateNull();
+            return copy;
+        }
     }
 }

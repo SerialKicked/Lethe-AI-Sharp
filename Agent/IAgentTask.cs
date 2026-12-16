@@ -6,6 +6,7 @@ namespace LetheAISharp.Agent
     {
         string Id { get; }
         string Ability { get; }
+        string Description { get; }
         Task<bool> Observe(BasePersona owner, AgentTaskSetting cfg, CancellationToken ct);
         Task Execute(BasePersona owner, AgentTaskSetting cfg, CancellationToken ct);
         AgentTaskSetting GetDefaultSettings();
