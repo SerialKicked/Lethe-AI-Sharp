@@ -204,7 +204,10 @@ namespace LetheAISharp
                         var exact = FitToContext(workingprompt, max, TrimCountMode.Exact, candidate =>
                         {
                             var request = BuildChatRequest(candidate, tempoverride, responseoverride, overridePrefill);
-                            return (exactClient.CountRequestTokensSync(request), request);
+                            var count = exactClient.CountRequestTokensSync(request);
+                            LLMEngine.LastGenTotalTokens = count;
+
+                            return (count, request);
                         });
                         _lastSentPrompt = exact.Prompt;
                         return exact.Request!;
@@ -219,6 +222,7 @@ namespace LetheAISharp
                 }
 
                 var fitted = FitToContext(workingprompt, max, TrimCountMode.Estimate, candidate => (GetTokenUsage(candidate), null));
+                LLMEngine.LastGenTotalTokens = fitted.Total;
                 _lastSentPrompt = fitted.Prompt;
                 return BuildChatRequest(fitted.Prompt, tempoverride, responseoverride, overridePrefill);
             }

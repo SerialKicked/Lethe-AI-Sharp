@@ -237,6 +237,8 @@ namespace LetheAISharp.LLM
         /// </summary>
         public static bool ToolCallsLoaded => SupportsToolCalls && Settings.ToolCallsAllowed && ToolManager.HasTools();
 
+        public static int LastGenTotalTokens { get; internal set; } = 0;
+
         private static void RaiseOnFullPromptReady(string fullprompt) => OnFullPromptReady?.Invoke(Bot, fullprompt);
         private static void RaiseOnStatusChange(SystemStatus newStatus)
         {

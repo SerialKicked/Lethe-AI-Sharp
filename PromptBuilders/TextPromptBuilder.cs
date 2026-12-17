@@ -250,6 +250,7 @@ namespace LetheAISharp
 
             LLMEngine.Settings.DisableThinking = think;
             LLMEngine.NamesInPromptOverride = null;
+            LLMEngine.LastGenTotalTokens = GetTokenUsage();
 
             return genparams;
         }
