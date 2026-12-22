@@ -311,8 +311,8 @@ namespace LetheAISharp.API
         public Dictionary<string, object>? chat_template_kwargs { get; set; }
 
         /// <summary>
-        /// Whether the server appends the assistant generation prefix. Defaults to true server-side, so
-        /// only send it when we need it off (structured output). Omitted when null.
+        /// Whether the server appends the assistant generation prefix. Defaults to true server-side.
+        /// Omitted when null.
         /// </summary>
         [JsonProperty("add_generation_prompt", NullValueHandling = NullValueHandling.Ignore)]
         public bool? add_generation_prompt { get; set; }

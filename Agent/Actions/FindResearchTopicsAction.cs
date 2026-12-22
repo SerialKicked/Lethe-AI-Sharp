@@ -2,6 +2,7 @@
 using LetheAISharp.Files;
 using LetheAISharp.GBNF;
 using LetheAISharp.LLM;
+using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 using OpenAI.Responses;
 
@@ -25,7 +26,7 @@ namespace LetheAISharp.Agent.Actions
             var searchlookup = new TopicLookup();
 
             var replyln = 2048;
-            var availtokens = LLMEngine.MaxContextLength - replyln - 20;
+            var availtokens = LLMEngine.MaxContextLength - replyln - 256;
 
             var promptbuild = LLMEngine.GetPromptBuilder();
 
@@ -41,29 +42,28 @@ namespace LetheAISharp.Agent.Actions
             }
             sysprompt += "# Chat Session:" + LLMEngine.NewLine + LLMEngine.NewLine;
 
-            var requestedTask = searchlookup.GetQuery();
+            var q = string.IsNullOrWhiteSpace(param.CustomRequest) ? "Review the conversation log above. Identify the topic or concept that requires a web search for additional (or up to date) information. Inform your choices based on the information presented in the prompt. Avoid any topic that could be considered illegal, terrorist, or CSAM." : param.CustomRequest;
+            var userPrompt = q + LLMEngine.NewLine + searchlookup.GetQuery();
 
             availtokens -= promptbuild.GetTokenCount(AuthorRole.System, sysprompt);
-            availtokens -= promptbuild.GetTokenCount(AuthorRole.User, requestedTask);
+            availtokens -= promptbuild.GetTokenCount(AuthorRole.User, userPrompt);
 
             var docs = ChatSession.GetRawDialogsMiddleCut(param.Messages, availtokens, false, true, false);
             promptbuild.AddMessage(new SingleMessage(AuthorRole.System, sysprompt + docs));
-
-            var q = string.IsNullOrWhiteSpace(param.CustomRequest) ? "Review the conversation log above. Identify the topic or concept that requires a web search for additional (or up to date) information. Inform your choices based on the information presented in the prompt. Avoid any topic that could be considered illegal, terrorist, or CSAM." : param.CustomRequest;
-
-
-            promptbuild.AddMessage(new SingleMessage(AuthorRole.User, q + LLMEngine.NewLine + searchlookup.GetQuery()));
+            promptbuild.AddMessage(new SingleMessage(AuthorRole.User, userPrompt));
             await promptbuild.SetStructuredOutput(searchlookup);
-            var query = promptbuild.PromptToQuery(AuthorRole.Assistant, (LLMEngine.Sampler.Temperature > 0.75) ? 0.75 : LLMEngine.Sampler.Temperature, replyln);
+            var query = promptbuild.PromptToQuery(AuthorRole.Assistant, (LLMEngine.Sampler.Temperature > 0.5) ? 0.5 : LLMEngine.Sampler.Temperature, replyln);
             var finalstr = await LLMEngine.SimpleQuery(query, ct).ConfigureAwait(false);
-            finalstr = finalstr.RemoveThinkingBlocks();
+            finalstr = finalstr.RemoveThinkingBlocks().ExtractJsonObject();
             try
             {
                 searchlookup = JsonConvert.DeserializeObject<TopicLookup>(finalstr);
                 searchlookup?.ClampRelevance();
             }
-            finally
+            catch (JsonException ex)
             {
+                LLMEngine.Logger?.LogWarning(ex, "[FindResearchTopicsAction] Failed to deserialize TopicLookup JSON. Raw output: {Raw}", finalstr);
+                return null;
             }
             return searchlookup;
         }

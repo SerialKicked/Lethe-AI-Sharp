@@ -511,6 +511,24 @@ namespace LetheAISharp
                 : RemoveThinkingBlocks(text, LLMEngine.Instruct.ThinkingStart, LLMEngine.Instruct.ThinkingEnd);
 
         /// <summary>
+        /// Extracts the outermost JSON object (<c>{ ... }</c>) from a model response, tolerating leading/trailing
+        /// whitespace, markdown code fences, or stray commentary around the JSON payload.
+        /// Returns the trimmed input unchanged if no braces are found.
+        /// </summary>
+        public static string ExtractJsonObject(this string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return string.Empty;
+
+            var trimmed = text.Trim();
+            var start = trimmed.IndexOf('{');
+            var end = trimmed.LastIndexOf('}');
+            if (start >= 0 && end > start)
+                return trimmed[start..(end + 1)];
+            return trimmed;
+        }
+
+        /// <summary>
         /// Tries to fix missing asterisks in the text
         /// </summary>
         /// <param name="text"></param>

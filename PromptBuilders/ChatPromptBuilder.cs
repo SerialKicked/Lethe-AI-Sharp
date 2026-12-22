@@ -154,9 +154,6 @@ namespace LetheAISharp
                 {
                     LLMEngine.Settings.DisableThinking = true;
                     LLMEngine.NamesInPromptOverride = false;
-                    // Structured output suppresses the assistant generation prefix; the token count has to
-                    // render the same way, so publish it before GetTokenUsage runs.
-                    LLMEngine.AddGenerationPromptOverride = false;
                 }
 
                 if (LLMEngine.Settings.ToolCallChainLimit > 0 && workingprompt.Count > LLMEngine.Settings.ToolCallChainLimit)
@@ -230,7 +227,6 @@ namespace LetheAISharp
             {
                 LLMEngine.Settings.DisableThinking = think;
                 LLMEngine.NamesInPromptOverride = null;
-                LLMEngine.AddGenerationPromptOverride = null;
             }
         }
 
@@ -389,30 +385,50 @@ namespace LetheAISharp
             }
             else
             {
+                var isStructured = _currentSchema is not null;
+                var effectiveTemp = isStructured ? Math.Min(temp, 0.5) : temp;
+                var effectiveTopP = isStructured
+                    ? (LLMEngine.Sampler.Top_p > 0 ? Math.Min(LLMEngine.Sampler.Top_p, 0.95) : 0.95)
+                    : LLMEngine.Sampler.Top_p;
+
                 var req = new ChatRequest(finalprompt,
-                    topP: LLMEngine.Sampler.Top_p,
+                    topP: effectiveTopP,
                     model: LLMEngine.Settings.OpenAIModelID,
                     frequencyPenalty: DoFrequence ? LLMEngine.Sampler.Rep_pen - 1 : null,
                     seed: setseed,
                     user: LLMEngine.NamesInPromptOverride ?? LLMEngine.Settings.AddNamesToPrompt ? LLMEngine.User.Name : null,
-                    stops: [.. LLMEngine.Instruct.GetStoppingStrings(LLMEngine.User, LLMEngine.Bot, CompletionType.Chat)],
-                    responseFormat: _currentSchema is not null ? TextResponseFormat.JsonSchema : TextResponseFormat.Auto,
+                    // Do not send chat-role or paragraph stopping strings during structured output:
+                    // they can truncate a JSON string or pretty-printed object mid-generation.
+                    stops: isStructured ? null : [.. LLMEngine.Instruct.GetStoppingStrings(LLMEngine.User, LLMEngine.Bot, CompletionType.Chat)],
+                    responseFormat: isStructured ? TextResponseFormat.JsonSchema : TextResponseFormat.Auto,
                     jsonSchema: _currentSchema,
                     parallelToolCalls: LLMEngine.Client?.SupportParallelToolCall ?? false,
                     maxTokens: responseoverride == -1 ? LLMEngine.Settings.MaxReplyLength : responseoverride,
-                    temperature: temp);
+                    temperature: effectiveTemp);
                 req.chat_template_kwargs = CreateChatTemplateKwargs();
-                if (_currentSchema is not null)
+                if (isStructured)
                 {
-                    req.chat_template_kwargs["add_generation_prompt"] = false;
+                    // Keep add_generation_prompt at its default (true) so the template emits the normal
+                    // assistant turn header and runs its enable_thinking=false branch.
                     req.chat_template_kwargs["enable_thinking"] = false;
-                    req.add_generation_prompt = false;
                 }
-                else
-                {
-                    req.add_generation_prompt = null;
-                }
+                req.add_generation_prompt = LLMEngine.AddGenerationPromptOverride;
                 req.ImportFromGenerationInput(LLMEngine.Sampler);
+                if (isStructured)
+                {
+                    // Neutralize creative/anti-repetition samplers that fight JSON schema grammars:
+                    // XTC drops top-probability tokens (including closing quotes/braces), DRY penalizes
+                    // repeated JSON keys and array item scaffolding, and dynamic/mirostat/typical samplers
+                    // distort constrained decoding.
+                    req.Xtc_probability = 0;
+                    req.Dry_multiplier = 0;
+                    req.Dynatemp_range = 0;
+                    req.Mirostat = 0;
+                    req.Typical_p = 1;
+                    req.Ignore_eos = false;
+                    if (req.Min_p is null or <= 0)
+                        req.Min_p = 0.05f;
+                }
                 return req;
             }
         }
@@ -493,6 +509,8 @@ namespace LetheAISharp
             List<SingleMessage> source, int max, TrimCountMode mode, Func<List<SingleMessage>, (int Total, ChatRequest? Request)> counter)
         {
             var n = source.Count;
+            // Never trim away the final non-tool message (e.g. the sole user task message in a 2-message prompt).
+            var maxCut = (n >= 2 && source[n - 1].Role != AuthorRole.Tool) ? n - 2 : Math.Max(0, n - 1);
             var leeway = Math.Clamp(LLMEngine.Settings.PromptTrimLeeway, 0, 512);
             // Predictions aim slightly under the limit so a guess tends to fit. This only places the counts:
             // the stop conditions alone decide how tight the result is.
@@ -520,9 +538,9 @@ namespace LetheAISharp
             {
                 if (k <= 0)
                     return 0;
-                if (k > n - 1)
-                    k = n - 1;
-                while (1 + k < n && source[1 + k].Role == AuthorRole.Tool)
+                if (k > maxCut)
+                    k = maxCut;
+                while (k < maxCut && 1 + k < n && source[1 + k].Role == AuthorRole.Tool)
                     k++;
                 return k;
             }
@@ -539,11 +557,11 @@ namespace LetheAISharp
             // Smallest cut whose removed estimate reaches the requested amount.
             int FindCut(double need)
             {
-                if (need <= 0 || n <= 1)
+                if (need <= 0 || maxCut <= 0)
                     return 0;
-                if (prefix![n - 1] < need)
-                    return n - 1;
-                int a = 0, b = n - 1;
+                if (prefix![maxCut] < need)
+                    return maxCut;
+                int a = 0, b = maxCut;
                 while (a < b)
                 {
                     var m = (a + b) / 2;
@@ -637,16 +655,16 @@ namespace LetheAISharp
                     if (lo >= 0 && Normalize(lo + 1) >= hi)
                         break;
                 }
-                else if (lo >= n - 1)
+                else if (lo >= maxCut)
                 {
                     break;
                 }
                 if (counts >= maxCounts)
                 {
                     // Safety net only. If nothing fits yet, the largest cut is the last thing worth trying.
-                    if (hi < 0 && lo < n - 1)
+                    if (hi < 0 && lo < maxCut)
                     {
-                        k = n - 1;
+                        k = maxCut;
                         continue;
                     }
                     break;
@@ -674,7 +692,7 @@ namespace LetheAISharp
                 {
                     // Still over everywhere: move forward, and at least double the step once guesses keep falling short.
                     var minStep = overStreak >= 2 ? Math.Max(1, lastStep * 2) : 1;
-                    next = Math.Min(Math.Max(next, lo + minStep), n - 1);
+                    next = Math.Min(Math.Max(next, lo + minStep), maxCut);
                 }
                 else
                 {
@@ -785,14 +803,63 @@ namespace LetheAISharp
 
         public async Task SetStructuredOutput<ClassToConvert>()
         {
-            _currentSchema = typeof(ClassToConvert);
+            _currentSchema = BuildJsonSchema(typeof(ClassToConvert));
             await Task.Delay(1).ConfigureAwait(false);
         }
 
         public async Task SetStructuredOutput(object classToConvert)
         {
-            _currentSchema = classToConvert.GetType();
+            if (classToConvert is ILLMExtractableBase extract && extract.GetJsonSchema() is { } customSchema)
+            {
+                if (customSchema.Schema is not null && LLMEngine.Bot is not null)
+                    ExpandSchemaDescriptionMacros(customSchema.Schema);
+                _currentSchema = customSchema;
+                await Task.Delay(1).ConfigureAwait(false);
+                return;
+            }
+
+            var targetType = classToConvert as Type ?? classToConvert.GetType();
+            _currentSchema = BuildJsonSchema(targetType);
             await Task.Delay(1).ConfigureAwait(false);
+        }
+
+        private static OpenAI.JsonSchema BuildJsonSchema(Type targetType)
+        {
+            OpenAI.JsonSchema schema = targetType;
+            if (schema.Schema is not null && LLMEngine.Bot is not null)
+            {
+                ExpandSchemaDescriptionMacros(schema.Schema);
+            }
+            return schema;
+        }
+
+        private static void ExpandSchemaDescriptionMacros(JsonNode node)
+        {
+            if (node is JsonObject obj)
+            {
+                if (obj.TryGetPropertyValue("description", out var descNode) &&
+                    descNode is JsonValue val &&
+                    val.TryGetValue<string>(out var descText) &&
+                    !string.IsNullOrEmpty(descText) &&
+                    descText.Contains("{{", StringComparison.Ordinal))
+                {
+                    obj["description"] = LLMEngine.Bot.ReplaceMacros(descText);
+                }
+
+                foreach (var kvp in obj)
+                {
+                    if (kvp.Value is not null)
+                        ExpandSchemaDescriptionMacros(kvp.Value);
+                }
+            }
+            else if (node is JsonArray arr)
+            {
+                foreach (var item in arr)
+                {
+                    if (item is not null)
+                        ExpandSchemaDescriptionMacros(item);
+                }
+            }
         }
 
         public void UnsetStructuredOutput()

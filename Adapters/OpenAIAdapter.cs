@@ -120,10 +120,14 @@ namespace LetheAISharp.API
             try
             {
                 var result = await _client.ChatCompletion(param, token).ConfigureAwait(false);
-                var res = result?.Message.Content.ToString();
+                var res = result?.Message?.Content?.ToString();
                 if (!string.IsNullOrEmpty(result?.Message?.ReasoningContent))
                 {
                     LLMEngine.Logger?.LogInformation("[OpenAI API] Reasoning content: {Reasoning}", result.Message.ReasoningContent.RemoveNewLines());
+                }
+                if (string.Equals(result?.FinishReason, "length", StringComparison.OrdinalIgnoreCase))
+                {
+                    LLMEngine.Logger?.LogWarning("[OpenAI API] Chat completion hit max_tokens ({MaxTokens}); output may be truncated.", param.MaxTokens);
                 }
                 return res ?? string.Empty;
             }

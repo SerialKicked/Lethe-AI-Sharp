@@ -180,16 +180,18 @@ namespace LetheAISharp.Agent.Research
             pb.AddMessage(AuthorRole.System, prompt.ToString());
             pb.AddMessage(AuthorRole.User, searchplan.GetQuery());
             await pb.SetStructuredOutput(searchplan);
-            var query = pb.PromptToQuery(AuthorRole.Assistant, (LLMEngine.Sampler.Temperature > 0.75) ? 0.75 : LLMEngine.Sampler.Temperature, EstimatedMaxResponseTokens);
+            var query = pb.PromptToQuery(AuthorRole.Assistant, (LLMEngine.Sampler.Temperature > 0.5) ? 0.5 : LLMEngine.Sampler.Temperature, EstimatedMaxResponseTokens);
             var raw = await LLMEngine.SimpleQuery(query, ct).ConfigureAwait(false);
-            raw = raw.RemoveThinkingBlocks();
+            raw = raw.RemoveThinkingBlocks().ExtractJsonObject();
 
             try
             {
                 searchplan = JsonConvert.DeserializeObject<DeepSearchPlan>(raw);
             }
-            finally
+            catch (JsonException ex)
             {
+                _logger?.LogWarning(ex, "[DeepResearch] Failed to deserialize DeepSearchPlan JSON. Raw output: {Raw}", raw);
+                searchplan = null;
             }
             return searchplan ?? new DeepSearchPlan();
         }
@@ -251,16 +253,18 @@ namespace LetheAISharp.Agent.Research
             pb.AddMessage(AuthorRole.User, prompt);
             await pb.SetStructuredOutput(res);
 
-            var query = pb.PromptToQuery(AuthorRole.Assistant, (LLMEngine.Sampler.Temperature > 0.9) ? 0.9 : LLMEngine.Sampler.Temperature, EstimatedMaxResponseTokens);
+            var query = pb.PromptToQuery(AuthorRole.Assistant, (LLMEngine.Sampler.Temperature > 0.5) ? 0.5 : LLMEngine.Sampler.Temperature, EstimatedMaxResponseTokens);
             var raw = await LLMEngine.SimpleQuery(query, ct).ConfigureAwait(false);
-            raw = raw.RemoveThinkingBlocks();
+            raw = raw.RemoveThinkingBlocks().ExtractJsonObject();
 
             try
             {
                 res = JsonConvert.DeserializeObject<DeepSearchQueries>(raw);
             }
-            finally
+            catch (JsonException ex)
             {
+                _logger?.LogWarning(ex, "[DeepResearch] Failed to deserialize DeepSearchQueries JSON. Raw output: {Raw}", raw);
+                res = null;
             }
 
             var parsed = res?.WebQueries ?? [];

@@ -2,6 +2,7 @@
 using LetheAISharp.Files;
 using LetheAISharp.GBNF;
 using LetheAISharp.LLM;
+using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 
 namespace LetheAISharp.Agent.Actions
@@ -23,7 +24,7 @@ namespace LetheAISharp.Agent.Actions
                 return null;
             var searchlookup = new TopicSearch();
             var replyln = 2048;
-            var availtokens = LLMEngine.MaxContextLength - replyln - 20;
+            var availtokens = LLMEngine.MaxContextLength - replyln - 256;
 
             var promptbuild = LLMEngine.GetPromptBuilder();
 
@@ -50,16 +51,18 @@ namespace LetheAISharp.Agent.Actions
             promptbuild.AddMessage(new SingleMessage(AuthorRole.System, sysprompt + docs));
             promptbuild.AddMessage(new SingleMessage(AuthorRole.User, requestTask));
             await promptbuild.SetStructuredOutput(searchlookup);
-            var query = promptbuild.PromptToQuery(AuthorRole.Assistant, (LLMEngine.Sampler.Temperature > 0.75) ? 0.75 : LLMEngine.Sampler.Temperature, replyln);
+            var query = promptbuild.PromptToQuery(AuthorRole.Assistant, (LLMEngine.Sampler.Temperature > 0.5) ? 0.5 : LLMEngine.Sampler.Temperature, replyln);
 
             var finalstr = await LLMEngine.SimpleQuery(query, ct).ConfigureAwait(false);
-            finalstr = finalstr.RemoveThinkingBlocks();
+            finalstr = finalstr.RemoveThinkingBlocks().ExtractJsonObject();
             try
             {
                 searchlookup = JsonConvert.DeserializeObject<TopicSearch>(finalstr);
             }
-            finally
+            catch (JsonException ex)
             {
+                LLMEngine.Logger?.LogWarning(ex, "[FindSingleTopicSearchAction] Failed to deserialize TopicSearch JSON. Raw output: {Raw}", finalstr);
+                return null;
             }
             return searchlookup;
         }

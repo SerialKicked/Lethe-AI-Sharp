@@ -139,7 +139,7 @@ namespace LetheAISharp.Files
         {
             var session = new SessionMetaInfo();
             var replyln = 2048;
-            var availtokens = LLMEngine.MaxContextLength - replyln - 20;
+            var availtokens = LLMEngine.MaxContextLength - replyln - 256;
 
             var promptbuild = LLMEngine.GetPromptBuilder();
 
@@ -163,9 +163,9 @@ namespace LetheAISharp.Files
             promptbuild.AddMessage(new SingleMessage(AuthorRole.System, sysprompt + docs));
             promptbuild.AddMessage(new SingleMessage(AuthorRole.User, requestedTask));
             await promptbuild.SetStructuredOutput(session);
-            var ct = promptbuild.PromptToQuery(AuthorRole.Assistant, (LLMEngine.Sampler.Temperature > 0.75) ? 0.75 : LLMEngine.Sampler.Temperature, replyln);
+            var ct = promptbuild.PromptToQuery(AuthorRole.Assistant, (LLMEngine.Sampler.Temperature > 0.5) ? 0.5 : LLMEngine.Sampler.Temperature, replyln);
             var finalstr = await LLMEngine.SimpleQuery(ct).ConfigureAwait(false);
-            finalstr = finalstr.RemoveThinkingBlocks();
+            finalstr = finalstr.RemoveThinkingBlocks().ExtractJsonObject();
             try
             {
                 session = JsonConvert.DeserializeObject<SessionMetaInfo>(finalstr);
@@ -173,7 +173,7 @@ namespace LetheAISharp.Files
             }
             catch (Exception ex)
             {
-                LLMEngine.Logger?.LogCritical("Session Switching Error: {message}", ex.Message);
+                LLMEngine.Logger?.LogCritical("Session Switching Error: {message}. Raw output: {raw}", ex.Message, finalstr);
                 session = new SessionMetaInfo();
                 session.Title = $"Session: {DateTime.Now.ToShortTimeString()}";
                 session.Summary = "No Summary is available for this session.";

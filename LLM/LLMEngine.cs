@@ -163,9 +163,8 @@ namespace LetheAISharp.LLM
         public static bool? NamesInPromptOverride { get; set; } = null;
 
         /// <summary>
-        /// Override for the backend's <c>add_generation_prompt</c> flag (null to leave it at the backend
-        /// default). Set by the prompt builders while a structured-output schema is active, so that
-        /// chat-template token counting renders the same prompt the generation request will.
+        /// Optional override for the backend's <c>add_generation_prompt</c> flag (null leaves it at the backend
+        /// default of true). Shared by generation and chat-template token counting so both render identically.
         /// </summary>
         public static bool? AddGenerationPromptOverride { get; set; } = null;
 

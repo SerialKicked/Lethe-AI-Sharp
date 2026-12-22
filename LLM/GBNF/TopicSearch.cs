@@ -19,6 +19,7 @@ namespace LetheAISharp.GBNF
         [Description("The context or reason why this topic is of interest to {{mchar}}, {{user}}, or both.")]
         public string Reason { get; set; } = string.Empty;
         [Required]
+        [Range(1, 10)]
         [Description("Determine the level of urgency for this search, ranging from 1 = tangential curiosity to 10 = very important to the conversation and to both {{user}} and {{mchar}}'s interests.")]
         public int Urgency { get; set; } = 1;
         [Required]
@@ -30,6 +31,10 @@ namespace LetheAISharp.GBNF
 
     public class TopicLookup : LLMExtractableBase<TopicLookup>
     {
+        [Required]
+        [MinLength(0)]
+        [MaxLength(3)]
+        [Description("An array of 0 to 3 unfamiliar or notable topics from the conversation that would benefit from a web search. Return an empty array if no web search is needed.")]
         public List<TopicSearch> Unfamiliar_Topics { get; set; } = [];
 
         public override Task<string> GetGrammar()
@@ -63,9 +68,9 @@ space ::= | " " | "\n"{1,2} [ \t]{0,20}
 
         public override string GetQuery()
         {
-            var requestedTask = "Respond in valid JSON using this schema:" + LLMEngine.NewLine;
-            var schema = DescriptionHelper.GetAllDescriptionsRecursive<TopicLookup>();
-            foreach (var prop in schema)
+            var requestedTask = "Respond in valid JSON with an object containing an \"Unfamiliar_Topics\" array of 0 to 3 topic objects (use an empty array [] if nothing needs searching). Each item in \"Unfamiliar_Topics\" must have these fields:" + LLMEngine.NewLine;
+            var itemSchema = DescriptionHelper.GetAllDescriptions<TopicSearch>();
+            foreach (var prop in itemSchema)
             {
                 requestedTask += $"- {prop.Key}: {prop.Value}\n";
             }
