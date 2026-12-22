@@ -341,6 +341,177 @@ namespace LetheAISharp.Files
         }
 
         /// <summary>
+        /// Resolves the chronological list of source memory units (archived sessions and/or lower-tier period summaries)
+        /// that feed into the period summary for the given period type and start date.
+        /// </summary>
+        /// <param name="period">Type of period (week, month, or quarter).</param>
+        /// <param name="start">Start date of the period (will be normalized to the period start).</param>
+        /// <param name="includeRoleplay">Whether to include roleplay sessions; defaults to <see cref="LLMSettings.PeriodSummaryIncludeRoleplay"/>.</param>
+        /// <returns>The source memory units in chronological order.</returns>
+        public virtual List<MemoryUnit> GetPeriodSummarySources(PeriodType period, DateTime start, bool? includeRoleplay = null)
+        {
+            var includeRP = includeRoleplay ?? LLMEngine.Settings.PeriodSummaryIncludeRoleplay;
+            var sessions = GetPeriodSourceSessions(includeRP).OrderBy(s => s.StartTime).ToList();
+            var weeks = PeriodSummaries
+                .Where(e => e.Period == PeriodType.Week && !string.IsNullOrWhiteSpace(e.Content))
+                .GroupBy(e => e.PeriodStart)
+                .ToDictionary(g => g.Key, g => g.First());
+            var months = PeriodSummaries
+                .Where(e => e.Period == PeriodType.Month && !string.IsNullOrWhiteSpace(e.Content))
+                .GroupBy(e => e.PeriodStart)
+                .ToDictionary(g => g.Key, g => g.First());
+            return CollectPeriodSources(period, PeriodSummary.GetPeriodStart(period, start), sessions, weeks, months);
+        }
+
+        private static List<MemoryUnit> CollectPeriodSources(
+            PeriodType period,
+            DateTime start,
+            List<ChatSession> orderedSessions,
+            Dictionary<DateTime, PeriodSummary> weeks,
+            Dictionary<DateTime, PeriodSummary> months)
+        {
+            var end = PeriodSummary.GetPeriodEnd(period, start);
+            var bucket = orderedSessions.Where(s => s.StartTime >= start && s.StartTime < end).ToList();
+            if (bucket.Count == 0)
+                return [];
+
+            var sources = new List<MemoryUnit>();
+            switch (period)
+            {
+                case PeriodType.Week:
+                    sources.AddRange(bucket);
+                    break;
+
+                case PeriodType.Month:
+                    for (var ws = PeriodSummary.GetPeriodStart(PeriodType.Week, start); ws < end; ws = ws.AddDays(7))
+                    {
+                        var we = ws.AddDays(7);
+                        if (ws >= start && we <= end && weeks.TryGetValue(ws, out var week))
+                            sources.Add(week);
+                        else
+                            sources.AddRange(bucket.Where(s => s.StartTime >= ws && s.StartTime < we));
+                    }
+                    break;
+
+                case PeriodType.Quarter:
+                    for (var ms = start; ms < end; ms = ms.AddMonths(1))
+                    {
+                        var me = ms.AddMonths(1);
+                        if (months.TryGetValue(ms, out var month))
+                            sources.Add(month);
+                        else
+                            sources.AddRange(bucket.Where(s => s.StartTime >= ms && s.StartTime < me));
+                    }
+                    break;
+            }
+            return sources;
+        }
+
+        /// <summary>
+        /// Returns whether the given period summary is outdated relative to its current sources and settings.
+        /// </summary>
+        /// <param name="summary">The period summary to check.</param>
+        /// <returns><see langword="true"/> if the summary has no valid sources, empty content, or a mismatched source signature.</returns>
+        public virtual bool IsPeriodSummaryOutdated(PeriodSummary summary)
+        {
+            if (summary == null || string.IsNullOrWhiteSpace(summary.Content))
+                return true;
+            var includeRP = LLMEngine.Settings.PeriodSummaryIncludeRoleplay;
+            var sources = GetPeriodSummarySources(summary.Period, summary.PeriodStart, includeRP);
+            if (sources.Count == 0)
+                return true;
+            var signature = PeriodSummary.ComputeSignature(sources, includeRP);
+            return summary.SourceSignature != signature;
+        }
+
+        /// <summary>
+        /// Counts how many closed calendar periods (weeks, months, quarters) would be created or regenerated
+        /// by <see cref="UpdatePeriodSummaries"/>.
+        /// </summary>
+        /// <param name="regenerateAll">If <see langword="true"/>, counts all closed periods with eligible sessions; otherwise only missing or outdated ones.</param>
+        /// <returns>The number of pending period summaries.</returns>
+        public virtual int CountPendingPeriodSummaries(bool regenerateAll = false)
+        {
+            var includeRP = LLMEngine.Settings.PeriodSummaryIncludeRoleplay;
+            var sessions = GetPeriodSourceSessions(includeRP).OrderBy(s => s.StartTime).ToList();
+            if (sessions.Count == 0)
+                return 0;
+
+            var now = DateTime.Now;
+            var existingMap = PeriodSummaries
+                .GroupBy(e => (e.Period, e.PeriodStart))
+                .ToDictionary(g => g.Key, g => g.First());
+            var weeks = PeriodSummaries
+                .Where(e => e.Period == PeriodType.Week && !string.IsNullOrWhiteSpace(e.Content))
+                .GroupBy(e => e.PeriodStart)
+                .ToDictionary(g => g.Key, g => g.First());
+            var months = PeriodSummaries
+                .Where(e => e.Period == PeriodType.Month && !string.IsNullOrWhiteSpace(e.Content))
+                .GroupBy(e => e.PeriodStart)
+                .ToDictionary(g => g.Key, g => g.First());
+
+            var count = 0;
+            foreach (var type in new[] { PeriodType.Week, PeriodType.Month, PeriodType.Quarter })
+            {
+                foreach (var bucket in sessions.GroupBy(s => PeriodSummary.GetPeriodStart(type, s.StartTime)))
+                {
+                    if (PeriodSummary.GetPeriodEnd(type, bucket.Key) > now)
+                        continue;
+                    if (regenerateAll)
+                    {
+                        count++;
+                        continue;
+                    }
+                    var sources = CollectPeriodSources(type, bucket.Key, sessions, weeks, months);
+                    if (sources.Count == 0)
+                        continue;
+                    var sig = PeriodSummary.ComputeSignature(sources, includeRP);
+                    if (!existingMap.TryGetValue((type, bucket.Key), out var existing) ||
+                        existing.SourceSignature != sig ||
+                        string.IsNullOrWhiteSpace(existing.Content))
+                    {
+                        count++;
+                    }
+                }
+            }
+            return count;
+        }
+
+        /// <summary>
+        /// Regenerates (rerolls) a single period summary from its current sources.
+        /// </summary>
+        /// <param name="summary">The period summary to regenerate.</param>
+        /// <param name="ct">Cancellation token.</param>
+        /// <returns><see langword="true"/> if the summary was regenerated and updated; <see langword="false"/> if no sources exist or generation failed.</returns>
+        public virtual async Task<bool> RegeneratePeriodSummary(PeriodSummary summary, CancellationToken ct = default)
+        {
+            if (summary == null)
+                return false;
+
+            var includeRP = LLMEngine.Settings.PeriodSummaryIncludeRoleplay;
+            var sources = GetPeriodSummarySources(summary.Period, summary.PeriodStart, includeRP);
+            if (sources.Count == 0)
+                return false;
+
+            ct.ThrowIfCancellationRequested();
+            var content = sources.Count == 1
+                ? sources[0].Content
+                : await GeneratePeriodSummary(summary.Period, summary.PeriodStart, sources, ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(content))
+                return false;
+
+            summary.Name = PeriodSummary.GetLabel(summary.Period, summary.PeriodStart);
+            summary.Content = content;
+            summary.SourceGuids = [.. sources.Select(s => s.Guid)];
+            summary.SourceSignature = PeriodSummary.ComputeSignature(sources, includeRP);
+            summary.GeneratedOn = DateTime.Now;
+            if (!PeriodSummaries.Contains(summary))
+                PeriodSummaries.Add(summary);
+            PeriodSummaries.Sort((x, y) => x.PeriodStart != y.PeriodStart ? x.PeriodStart.CompareTo(y.PeriodStart) : x.Period.CompareTo(y.Period));
+            return true;
+        }
+
+        /// <summary>
         /// Compiles the period summaries (weeks, months, and quarters) for all closed periods. Only periods that are new, or whose sources 
         /// changed since the last update, are (re)generated. Periods that no longer have any source are removed.
         /// </summary>
@@ -481,7 +652,7 @@ namespace LetheAISharp.Files
                 var requestedTask = "The entries above summarize the interactions between {{user}} and {{mchar}} during the " + periodName + " of " + label + ". " +
                     "Write a single consolidated summary of this " + periodName + ". Focus on the most significant events, topics, decisions, changes in their relationship, and plans that were made. " +
                     "Merge recurring topics instead of describing each entry separately, and keep the chronology clear. " +
-                    "Do not add a title, just write the summary directly. The summary should be at most" + length + " long.";
+                    "Do not add a title, just write the summary directly. The summary should be at most " + length + " long.";
 
                 availtokens -= promptbuild.GetTokenCount(AuthorRole.System, sysprompt);
                 availtokens -= promptbuild.GetTokenCount(AuthorRole.User, requestedTask);
@@ -1005,7 +1176,10 @@ namespace LetheAISharp.Files
         public virtual void DeleteAll(bool AreYouSure)
         {
             if (AreYouSure)
+            {
                 Sessions.Clear();
+                PeriodSummaries.Clear();
+            }
         }
 
     }
