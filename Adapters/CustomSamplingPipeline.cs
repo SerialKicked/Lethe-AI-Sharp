@@ -193,8 +193,7 @@ namespace LetheAISharp.API
 
             }
 
-            chain.AddPenalties(PenaltyCount, RepeatPenalty, FrequencyPenalty, PresencePenalty);
-
+            chain.AddPenalties(context.Vocab.Count, PenaltyCount, RepeatPenalty, FrequencyPenalty, PresencePenalty);
             chain.AddTopK(TopK);
             chain.AddTypical(TypicalP, MinKeep);
             chain.AddTopP(TopP, MinKeep);
