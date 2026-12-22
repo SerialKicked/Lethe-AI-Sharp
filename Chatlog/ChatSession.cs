@@ -66,7 +66,7 @@ namespace LetheAISharp.Files
         /// Updates the session's metadata, including start and end times, summary, keywords, goals, and roleplay status.
         /// </summary>
         /// <returns></returns>
-        public virtual async Task UpdateSession()
+        public virtual async Task UpdateSession(bool disableUserFacts = false)
         {
             // Nothing to summarize (typically the brand new current session)
             if (Messages.Count == 0)
@@ -108,7 +108,7 @@ namespace LetheAISharp.Files
                 }
 
                 // Extract and store facts about the user for the fact-based retrieval layer
-                if (LLMEngine.Settings.FactRetrievalEnabled && meta.ExtractedFacts.Count > 0 && (!meta.IsRoleplaySession || LLMEngine.Settings.RecordFactsDuringRoleplay))
+                if (LLMEngine.Settings.FactRetrievalEnabled && meta.ExtractedFacts.Count > 0 && (!meta.IsRoleplaySession || LLMEngine.Settings.RecordFactsDuringRoleplay) && !disableUserFacts)
                 {
                     foreach (var fact in meta.ExtractedFacts)
                     {
