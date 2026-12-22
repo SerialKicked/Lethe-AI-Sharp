@@ -1,6 +1,7 @@
 ﻿using LetheAISharp.Files;
 using LetheAISharp.GBNF;
 using LetheAISharp.LLM;
+using LetheAISharp.SearchAPI;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 using System.Text;
@@ -35,8 +36,10 @@ namespace LetheAISharp.Agent.Research
 
         private DeepSearchPlan _researchPlan = new DeepSearchPlan();
         private string _evolvingReport = string.Empty;
+        private string? _lastSearchError;
+        private int _completedRounds;
         private DateTime _startedUtc;
-        private static int EstimatedMaxResponseTokens = 4096;
+        private static int EstimatedMaxResponseTokens = 8192;
 
         public DeepResearchEngine(DeepResearchOptions? options = null, ILogger? logger = null, Action<DeepResearchProgress>? progress = null)
         {
@@ -45,32 +48,89 @@ namespace LetheAISharp.Agent.Research
             _progress = progress;
         }
 
+        private DeepResearchResult Fail(string question, string error)
+        {
+            Emit(DeepResearchPhase.Error, _completedRounds, error);
+            return new DeepResearchResult
+            {
+                Success = false,
+                Error = error,
+                Question = question,
+                ResearchPlan = _researchPlan,
+                EvolvingReport = _evolvingReport,
+                CompletedRounds = _completedRounds,
+                Duration = _startedUtc == default ? TimeSpan.Zero : DateTime.UtcNow - _startedUtc,
+                QueriesUsed = [.. _queriesUsed],
+                UrlsVisited = [.. _urlsVisited],
+                Findings = [.. _findings]
+            };
+        }
+
         /// <summary>
         /// Runs the full iterative research loop and returns a structured result.
         /// </summary>
         public async Task<DeepResearchResult> ResearchAsync(string question, CancellationToken ct = default)
         {
-            if (string.IsNullOrWhiteSpace(question))
-                return new DeepResearchResult() { Success = false, Error = "Research question cannot be empty.", Question = question };
-
-            if (!LLMEngine.SupportsWebSearch)
-                return new DeepResearchResult() { Success = false, Error = "The current backend does not support web search.", Question = question };
-
             _startedUtc = DateTime.UtcNow;
             _researchPlan = new DeepSearchPlan();
             _evolvingReport = string.Empty;
+            _lastSearchError = null;
+            _completedRounds = 0;
             _queriesUsed.Clear();
             _urlsVisited.Clear();
             _findings.Clear();
 
+            if (string.IsNullOrWhiteSpace(question))
+                return Fail(question, "Research question cannot be empty.");
+
+            if (LLMEngine.Client == null || LLMEngine.Status == SystemStatus.NotInit)
+                return Fail(question, "No LLM backend is currently connected. Please connect to a backend first.");
+
+            if (!LLMEngine.SupportsWebSearch)
+                return Fail(question, "The current backend does not support web search.");
+
+            if (LLMEngine.Settings.WebSearchAPI != BackendSearchAPI.Brave)
+            {
+                return Fail(
+                    question,
+                    $"Deep Search requires the Brave Search API (current search provider: {LLMEngine.Settings.WebSearchAPI}). " +
+                    "Open Settings -> Web Search, select Brave as the Search API, and configure a valid Brave API key.");
+            }
+
+            if (string.IsNullOrWhiteSpace(LLMEngine.Settings.WebSearchBraveAPIKey))
+            {
+                return Fail(
+                    question,
+                    "No Brave Search API key is configured. Open Settings -> Web Search and enter your Brave Search API key.");
+            }
+
+            // Ensure the active adapter uses the latest search provider/key settings.
+            LLMEngine.Client.UpdateSearchProvider();
+
+            Emit(DeepResearchPhase.Planning, 0, "Verifying Brave Search API key...");
+            try
+            {
+                await WebSearchAPI.ValidateBraveApiKeyAsync(LLMEngine.Settings.WebSearchBraveAPIKey, ct).ConfigureAwait(false);
+            }
+            catch (WebSearchException ex)
+            {
+                _logger?.LogError(ex, "[DeepResearch] Brave Search API key validation failed.");
+                return Fail(question, ex.Message);
+            }
+
             EstimatedMaxResponseTokens = LLMEngine.MaxContextLength / 2;
-            if (EstimatedMaxResponseTokens > 6158)
-                EstimatedMaxResponseTokens = 6158;
+            if (EstimatedMaxResponseTokens > 8192)
+                EstimatedMaxResponseTokens = 8192;
 
             Emit(DeepResearchPhase.Planning, 0, "Creating research plan...");
 
             // Step 1: Create plan
             _researchPlan = await CreateResearchPlanAsync(question, ct).ConfigureAwait(false);
+
+            var planLabel = string.IsNullOrWhiteSpace(_researchPlan.Title)
+                ? "Research plan created."
+                : $"Research plan ready: {_researchPlan.Title}";
+            Emit(DeepResearchPhase.Planning, 0, planLabel, researchPlan: _researchPlan);
 
             // TODO: later add category classification here.
             // Example:
@@ -83,33 +143,49 @@ namespace LetheAISharp.Agent.Research
                 if (DateTime.UtcNow - _startedUtc > _options.MaxDuration)
                 {
                     _logger?.LogWarning("Deep research stopped because max duration was exceeded.");
+                    Emit(DeepResearchPhase.Warning, round, "Maximum runtime exceeded — moving to final report.");
                     break;
                 }
 
-                Emit(DeepResearchPhase.Searching, round, "Generating search queries...");
+                Emit(DeepResearchPhase.Searching, round, $"Generating search queries for round {round}/{_options.MaxRounds}...");
 
                 // Step 2: Generate round queries
                 var queries = await GenerateQueriesAsync(question, _researchPlan, _evolvingReport, round, Getinstruction(round), ct).ConfigureAwait(false);
                 if (queries.Count == 0)
                 {
                     _logger?.LogWarning("No queries were generated on round {Round}.", round);
+                    Emit(DeepResearchPhase.Warning, round, "No new queries generated — stopping search rounds.");
                     break;
                 }
 
-                // Step 3: Search + collect findings
-                var roundFindings = await SearchAndExtractAsync(question, queries, round, ct).ConfigureAwait(false);
+                // Step 3: Search + collect findings (adds to _findings and emits each finding live)
+                List<DeepResearchFinding> roundFindings;
+                try
+                {
+                    roundFindings = await SearchAndExtractAsync(question, queries, round, ct).ConfigureAwait(false);
+                }
+                catch (WebSearchException ex) when (ex.IsAuthenticationError)
+                {
+                    _logger?.LogError(ex, "[DeepResearch] Fatal Brave authentication error during round {Round}.", round);
+                    return Fail(question, ex.Message);
+                }
+
+                _completedRounds = round;
 
                 if (roundFindings.Count > 0)
                 {
-                    _findings.AddRange(roundFindings);
-
                     Emit(
                         DeepResearchPhase.Analyzing,
                         round,
-                        $"Synthesizing {roundFindings.Count} new findings...");
+                        $"Synthesizing {roundFindings.Count} new {(roundFindings.Count == 1 ? "finding" : "findings")}...");
 
                     // Step 4: Synthesize evolving report
                     _evolvingReport = await SynthesizeAsync(question, _evolvingReport, _findings, ct).ConfigureAwait(false);
+                    Emit(
+                        DeepResearchPhase.Analyzing,
+                        round,
+                        $"Evolving report updated (round {round}, {_findings.Count} total findings).",
+                        evolvingReport: _evolvingReport);
                 }
                 else
                 {
@@ -117,36 +193,47 @@ namespace LetheAISharp.Agent.Research
                 }
 
                 // Step 5: Stop decision
-                if (round >= _options.MinRounds)
+                if (round >= _options.MinRounds && round < _options.MaxRounds)
                 {
                     var shouldStop = await ShouldStopAsync(question, _evolvingReport, _researchPlan, round, ct).ConfigureAwait(false);
                     if (shouldStop)
                     {
                         _logger?.LogInformation("Deep research stopped early after round {Round}.", round);
+                        Emit(DeepResearchPhase.Analyzing, round, $"Coverage sufficient after round {round} — moving to final report.");
                         break;
                     }
+                    Emit(DeepResearchPhase.Analyzing, round, $"More detail needed — continuing to round {round + 1}.");
                 }
             }
 
-            Emit(DeepResearchPhase.Writing, 0, "Writing final report...");
+            if (_findings.Count == 0 || string.IsNullOrWhiteSpace(_evolvingReport))
+            {
+                var err = !string.IsNullOrWhiteSpace(_lastSearchError)
+                    ? $"Deep Search could not gather any findings. {_lastSearchError}"
+                    : "Deep Search could not gather any relevant sources or findings for this query.";
+                return Fail(question, err);
+            }
+
+            Emit(DeepResearchPhase.Writing, _completedRounds, "Writing final report...");
 
             // Step 6: Final polished report
             var finalReport = await BuildFinalReportAsync(question, _evolvingReport, ct).ConfigureAwait(false);
 
             var result = new DeepResearchResult
             {
+                Success = true,
                 Question = question,
                 ResearchPlan = _researchPlan,
                 EvolvingReport = _evolvingReport,
                 FinalReport = finalReport,
-                CompletedRounds = EstimateCompletedRounds(),
+                CompletedRounds = _completedRounds,
                 Duration = DateTime.UtcNow - _startedUtc,
                 QueriesUsed = [.. _queriesUsed],
                 UrlsVisited = [.. _urlsVisited],
                 Findings = [.. _findings]
             };
 
-            Emit(DeepResearchPhase.Completed, result.CompletedRounds, "Deep research completed.");
+            Emit(DeepResearchPhase.Completed, result.CompletedRounds, "Deep research completed.", finalReport: finalReport);
             return result;
         }
 
@@ -298,14 +385,42 @@ namespace LetheAISharp.Agent.Research
                 {
                     results = await LLMEngine.WebSearch(query).ConfigureAwait(false);
                 }
+                catch (WebSearchException ex) when (ex.IsAuthenticationError)
+                {
+                    throw;
+                }
+                catch (WebSearchException ex) when (ex.IsRateLimitError)
+                {
+                    _lastSearchError = ex.Message;
+                    _logger?.LogWarning(ex, "Rate limited during search for query: {Query}", query);
+                    Emit(DeepResearchPhase.Warning, round, ex.Message);
+                    await Task.Delay(1500, ct).ConfigureAwait(false);
+                    continue;
+                }
+                catch (WebSearchException ex)
+                {
+                    _lastSearchError = ex.Message;
+                    _logger?.LogError(ex, "Search failed for query: {Query}", query);
+                    Emit(DeepResearchPhase.Warning, round, $"Search failed: {ex.Message}");
+                    continue;
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
                 catch (Exception ex)
                 {
+                    _lastSearchError = ex.Message;
                     _logger?.LogError(ex, "Search failed for query: {Query}", query);
+                    Emit(DeepResearchPhase.Warning, round, $"Search failed for \"{query}\": {ex.Message}");
                     continue;
                 }
 
                 if (results.Count == 0)
+                {
+                    Emit(DeepResearchPhase.Warning, round, $"No results returned for: {query}");
                     continue;
+                }
 
                 foreach (var result in results)
                 {
@@ -317,7 +432,7 @@ namespace LetheAISharp.Agent.Research
                     if (!_urlsVisited.Add(result.Url))
                         continue;
 
-                    Emit(DeepResearchPhase.Reading, round, result.Title ?? result.Url, url: result.Url);
+                    Emit(DeepResearchPhase.Reading, round, $"Reading: {(string.IsNullOrWhiteSpace(result.Title) ? result.Url : result.Title)}", url: result.Url);
 
                     var rawText = result.ToMarkDown(false, false);
                     if (string.IsNullOrWhiteSpace(rawText))
@@ -326,7 +441,12 @@ namespace LetheAISharp.Agent.Research
                     // Data extraction pass: "Given the research question, what matters from this page?"
                     var extracted = await ExtractFindingAsync(question, result, rawText, ct).ConfigureAwait(false);
                     if (extracted != null)
+                    {
                         findings.Add(extracted);
+                        _findings.Add(extracted);
+                        var sourceLabel = string.IsNullOrWhiteSpace(extracted.Title) ? extracted.Url : extracted.Title;
+                        Emit(DeepResearchPhase.Reading, round, $"Extracted: {sourceLabel}", url: extracted.Url, newFinding: extracted);
+                    }
                 }
             }
 
@@ -545,7 +665,16 @@ namespace LetheAISharp.Agent.Research
 
         #region Misc helpers
 
-        private void Emit(DeepResearchPhase phase, int round, string? message = null, string? queryPreview = null, string? url = null)
+        private void Emit(
+            DeepResearchPhase phase,
+            int round,
+            string? message = null,
+            string? queryPreview = null,
+            string? url = null,
+            DeepSearchPlan? researchPlan = null,
+            DeepResearchFinding? newFinding = null,
+            string? evolvingReport = null,
+            string? finalReport = null)
         {
             if (!_options.EnableProgressEvents || _progress == null)
                 return;
@@ -554,20 +683,20 @@ namespace LetheAISharp.Agent.Research
             {
                 Phase = phase,
                 Round = round,
+                MaxRounds = _options.MaxRounds,
                 Message = message,
                 QueryPreview = queryPreview,
                 Url = url,
                 TotalSources = _urlsVisited.Count,
-                TotalFindings = _findings.Count
+                TotalFindings = _findings.Count,
+                ResearchPlan = researchPlan,
+                NewFinding = newFinding,
+                EvolvingReport = evolvingReport,
+                FinalReport = finalReport
             });
         }
 
-        private int EstimateCompletedRounds()
-        {
-            // Skeleton approximation.
-            // If you want exact count, track it explicitly in the loop.
-            return Math.Max(0, _queriesUsed.Count > 0 ? 1 : 0);
-        }
+        private int EstimateCompletedRounds() => _completedRounds;
 
         #endregion
     }

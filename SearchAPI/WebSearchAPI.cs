@@ -79,6 +79,22 @@ namespace LetheAISharp.SearchAPI
             };
         }
 
+        private static readonly HttpClient ValidationHttpClient = CreateValidationHttpClient();
+
+        private static HttpClient CreateValidationHttpClient()
+        {
+            var client = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            client.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (compatible; LetheAI/1.0)");
+            return client;
+        }
+
+        /// <summary>
+        /// Validates that the given Brave Search API key is accepted by Brave's API.
+        /// Throws <see cref="WebSearchException"/> if the key is missing, invalid, or the API cannot be reached.
+        /// </summary>
+        public static Task ValidateBraveApiKeyAsync(string apiKey, CancellationToken ct = default)
+            => BraveSearchProvider.ValidateApiKeyAsync(ValidationHttpClient, apiKey, ct);
+
         public string CurrentProviderName => _currentProvider.ProviderName;
 
         // Your enriched result model
@@ -149,6 +165,10 @@ namespace LetheAISharp.SearchAPI
                 }
 
                 return enrichedResults;
+            }
+            catch (WebSearchException)
+            {
+                throw;
             }
             catch (Exception ex)
             {

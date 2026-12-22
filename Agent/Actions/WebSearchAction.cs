@@ -35,10 +35,19 @@ namespace LetheAISharp.Agent.Actions
                 }
                 if (ct.IsCancellationRequested)
                     return allResults;
-                var hits = await LLMEngine.WebSearch(query).ConfigureAwait(false);
-                if (hits != null && hits.Count > 0)
+                try
                 {
-                    allResults.AddRange(hits);
+                    var hits = await LLMEngine.WebSearch(query).ConfigureAwait(false);
+                    if (hits != null && hits.Count > 0)
+                    {
+                        allResults.AddRange(hits);
+                    }
+                }
+                catch (LetheAISharp.SearchAPI.WebSearchException ex)
+                {
+                    LLMEngine.Logger?.LogError(ex, "[WebSearchAction] Search failed for query '{Query}': {Message}", query, ex.Message);
+                    if (ex.IsAuthenticationError)
+                        break;
                 }
             }
             // remove duplicates based on URL

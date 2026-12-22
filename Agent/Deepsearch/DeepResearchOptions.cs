@@ -61,11 +61,24 @@ namespace LetheAISharp.Agent.Research
     {
         public DeepResearchPhase Phase { get; set; }
         public int Round { get; set; }
+        public int MaxRounds { get; set; }
         public string? Message { get; set; }
         public string? QueryPreview { get; set; }
         public string? Url { get; set; }
         public int TotalSources { get; set; }
         public int TotalFindings { get; set; }
+
+        /// <summary>Populated when the research plan is created so UI consumers can render it immediately.</summary>
+        public DeepSearchPlan? ResearchPlan { get; set; }
+
+        /// <summary>Populated when a new finding is extracted so UI consumers can append it live.</summary>
+        public DeepResearchFinding? NewFinding { get; set; }
+
+        /// <summary>Populated whenever the evolving report is synthesized/updated.</summary>
+        public string? EvolvingReport { get; set; }
+
+        /// <summary>Populated when the final report is ready.</summary>
+        public string? FinalReport { get; set; }
     }
 
     /// <summary>
